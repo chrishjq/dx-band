@@ -45,6 +45,9 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$DIST_DIR/$APP_NAME" "$STAGE/$APP_NAME"
 ln -s /Applications "$STAGE/Applications"
+RUN_ME_FIRST="run me first.command"
+cp "$ROOT/packaging/macos/$RUN_ME_FIRST" "$STAGE/$RUN_ME_FIRST"
+chmod +x "$STAGE/$RUN_ME_FIRST"
 hdiutil create \
   -volname "DX Band" \
   -srcfolder "$STAGE" \
