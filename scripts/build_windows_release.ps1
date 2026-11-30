@@ -22,8 +22,23 @@ $AppDirName = "DX Band"
 $ZipName = "DX-Band-$Version-windows-x64.zip"
 $ZipPath = Join-Path $DistDir $ZipName
 $OutDir = Join-Path $Root "out"
+$Bundled = Join-Path $Root "build\bundled-resources"
+$Manifest = Join-Path $Bundled "manifest.json"
 
-Write-Host "Building DX Band $Version for Windows x64 (model weights excluded)..."
+if ($env:DX_BAND_PREPARE_MODELS -eq "1") {
+  Write-Host "Preparing bundled-resources for Windows..."
+  uv run --no-sync python (Join-Path $Root "scripts\prepare_bundled_resources.py") --platform windows
+}
+
+if ((Test-Path $Bundled) -and (Test-Path $Manifest)) {
+  Write-Host "Building DX Band $Version for Windows x64 (with bundled-resources)..."
+  # Ensure FFmpeg binaries are the Windows builds even if models were staged on macOS.
+  uv run --no-sync python (Join-Path $Root "scripts\prepare_bundled_resources.py") --platform windows --ffmpeg-only
+} else {
+  Write-Host "Building DX Band $Version for Windows x64 (no bundled-resources staging dir)..."
+  Write-Host "Tip: run scripts/prepare_bundled_resources.py --platform windows first"
+}
+
 uv run --no-sync pyinstaller packaging/windows/dx_band.spec `
   --noconfirm `
   --clean `
@@ -46,13 +61,18 @@ Copy-Item -Force $ZipPath $OutZip
 
 Remove-Item -Force $BuildInfo -ErrorAction SilentlyContinue
 
+$BundleNote = if ((Test-Path $Bundled) -and (Test-Path $Manifest)) {
+  "bundled-resources included: models seed on first launch; Settings hides them when complete."
+} else {
+  "No bundled-resources: after unpacking, open Settings to download models."
+}
+
 Write-Host @"
 Built:
   $AppDir
   $ZipPath
   $OutZip
 
+$BundleNote
 Copy the zip from out\ back to the NAS out\ folder if you built on a local disk.
-Model weights are not included. After unpacking, open Settings to download models.
-FFmpeg: install yourself or use Settings when Windows download support is available.
 "@

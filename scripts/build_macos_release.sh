@@ -25,8 +25,20 @@ trap 'rm -f "$BUILD_INFO"' EXIT
 DIST_DIR="$ROOT/dist"
 APP_NAME="DX Band.app"
 DMG_NAME="DX-Band-${VERSION}-macos-arm64.dmg"
+INSTALLER_NAME="双击安装 DX Band.command"
 
-echo "Building DX Band ${VERSION} for macOS arm64 (model weights excluded)…"
+BUNDLED="$ROOT/build/bundled-resources"
+if [[ "${DX_BAND_PREPARE_MODELS:-0}" == "1" ]]; then
+  echo "Preparing bundled-resources…"
+  uv run --no-sync python "$ROOT/scripts/prepare_bundled_resources.py"
+fi
+if [[ -d "$BUNDLED" && -f "$BUNDLED/manifest.json" ]]; then
+  echo "Building DX Band ${VERSION} for macOS arm64 (with bundled-resources)…"
+  du -sh "$BUNDLED" || true
+else
+  echo "Building DX Band ${VERSION} for macOS arm64 (no bundled-resources staging dir)…"
+  echo "Tip: run scripts/prepare_bundled_resources.py or DX_BAND_PREPARE_MODELS=1"
+fi
 uv run --no-sync pyinstaller packaging/macos/dx_band.spec \
   --noconfirm \
   --clean \
@@ -42,12 +54,14 @@ rm -f "$DIST_DIR/$DMG_NAME"
 
 STAGE="$ROOT/build/dmg-stage"
 rm -rf "$STAGE"
-mkdir -p "$STAGE"
-ditto "$DIST_DIR/$APP_NAME" "$STAGE/$APP_NAME"
-ln -s /Applications "$STAGE/Applications"
-RUN_ME_FIRST="run me first.command"
-cp "$ROOT/packaging/macos/$RUN_ME_FIRST" "$STAGE/$RUN_ME_FIRST"
-chmod +x "$STAGE/$RUN_ME_FIRST"
+mkdir -p "$STAGE/.payload"
+# Finder hides dotfolders by default — DMG shows only the installer.
+ditto "$DIST_DIR/$APP_NAME" "$STAGE/.payload/$APP_NAME"
+cp "$ROOT/packaging/macos/$INSTALLER_NAME" "$STAGE/$INSTALLER_NAME"
+chmod +x "$STAGE/$INSTALLER_NAME"
+# First-open of .command from a DMG can still be quarantined; clear on the volume copy.
+xattr -cr "$STAGE/$INSTALLER_NAME" 2>/dev/null || true
+
 hdiutil create \
   -volname "DX Band" \
   -srcfolder "$STAGE" \
@@ -56,11 +70,17 @@ hdiutil create \
   "$DIST_DIR/$DMG_NAME"
 rm -rf "$STAGE"
 
-cat <<EOF
-Built:
-  $DIST_DIR/$APP_NAME
-  $DIST_DIR/$DMG_NAME
-
-Upload only the .dmg to GitHub Releases. Model weights are not included;
-after install, open Settings to download models and FFmpeg if needed.
-EOF
+{
+  echo "Built:"
+  echo "  $DIST_DIR/$APP_NAME"
+  echo "  $DIST_DIR/$DMG_NAME"
+  echo
+  echo "DMG shows one icon: ${INSTALLER_NAME}"
+  echo "Double-click it to install into Applications and clear quarantine."
+  echo "Upload only the .dmg to GitHub Releases."
+  if [[ -d "$BUNDLED" && -f "$BUNDLED/manifest.json" ]]; then
+    echo "bundled-resources included: models seed on first launch; Settings hides them when complete."
+  else
+    echo "No bundled-resources staging dir: download from Settings after install."
+  fi
+}

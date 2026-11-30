@@ -18,7 +18,10 @@ mkdir -p "$NAS_ROOT/out"
 rsync -a --inplace \
   --exclude '.venv/' \
   --exclude 'dist/' \
-  --exclude 'build/' \
+  --exclude 'build/pyinstaller/' \
+  --exclude 'build/pyinstaller-windows/' \
+  --exclude 'build/dmg-stage/' \
+  --exclude 'build/dmg-stage-test/' \
   --exclude '.git/' \
   --exclude '.mypy_cache/' \
   --exclude '.pytest_cache/' \
@@ -35,6 +38,13 @@ rsync -a --inplace \
 mkdir -p "$NAS_ROOT/out"
 # Do not delete existing Windows build products in out/.
 
+# bundled-resources is large; sync explicitly when present.
+if [[ -d "$ROOT/build/bundled-resources" ]]; then
+  echo "Syncing build/bundled-resources (large)…"
+  mkdir -p "$NAS_ROOT/build"
+  rsync -a --inplace "$ROOT/build/bundled-resources/" "$NAS_ROOT/build/bundled-resources/"
+fi
+
 cat <<EOF
 Synced source to: $NAS_ROOT
 Put finished Windows zip into: $NAS_ROOT/out/
@@ -43,5 +53,6 @@ On Windows:
   1. Prefer copying this folder to a local disk (D:\\dx-band-build) for speed.
   2. Install Python 3.12 + uv: https://docs.astral.sh/uv/getting-started/installation/
   3. In PowerShell:  .\\scripts\\build_windows_release.ps1
+     (auto-refreshes Windows FFmpeg if bundled-resources already exists)
   4. Copy out\\DX-Band-*-windows-x64.zip back to the NAS out\\ folder.
 EOF

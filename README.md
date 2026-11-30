@@ -46,12 +46,12 @@ These are actual screen images featured on the project website.
 
 ## Installers
 
-Download builds from [GitHub Releases](https://github.com/chrishjq/dx-band/releases):
+Full installers that include the models are available from the [website](https://www.dx-band.site/) (follow the links on the site; they may change):
 
-- **macOS (Apple Silicon):** `DX-Band-*-macos-arm64.dmg` — open it and drag **DX Band** into Applications
+- **macOS (Apple Silicon):** `DX-Band-*-macos-arm64.dmg` — open it and double-click **Install DX Band** to place the app in Applications
 - **Windows (x64):** `DX-Band-*-windows-x64.zip` — unzip and run `DX Band.exe`
 
-Installers do not include AI model weights; before creating songs, open **Settings → Creation Resources** and click **Download Missing Resources** to install multimedia tools and required models automatically. In-app downloads prefer mainland-reachable mirrors (such as the Hugging Face China mirror and GitHub proxies), then fall back to official hosts. Unsigned macOS builds may require Open Anyway under System Settings → Privacy & Security on first launch.
+With a full installer, the first launch seeds model resources into the per-user data directory so later app updates do not re-download them, and Settings hides the model status list. If you use a package without bundled models (or they are incomplete), use **Settings → Creation Resources** to download (public mirrors first, then the backup host). Unsigned macOS installers may require Open Anyway under System Settings → Privacy & Security on first launch.
 
 ## Run from source
 
@@ -65,7 +65,7 @@ uv run dx-band
 
 If FFmpeg is already installed, skip `brew install ffmpeg`. For later launches, run `uv run dx-band` from the project root.
 
-To create songs, obtain the required AI models from their original providers and place them on your computer. Model weights are not included in this repository or in the installer. In the desktop app Settings page you can check readiness by role and download locally, or follow the [model setup guide](docs/model_self_setup.md) (Chinese). Basic tests and playback of existing songs do not require model downloads.
+To create songs: the full website installer already includes the models; when running from source, obtain them yourself and place them on your computer. In the desktop app Settings page you can check readiness by role and download locally, or follow the [model setup guide](docs/model_self_setup.md) (Chinese). Basic tests and playback of existing songs do not require model downloads. This source repository does not include model weights.
 
 ## Usage notes
 

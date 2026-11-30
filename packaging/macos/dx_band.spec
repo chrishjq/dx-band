@@ -34,6 +34,11 @@ datas: list[tuple[str, str]] = [
 if BUILD_INFO.is_file():
     datas.append((str(BUILD_INFO), "dxband"))
 
+# Optional pack: build/bundled-resources/{manifest.json,app-data/,huggingface/}
+BUNDLED_RESOURCES = ROOT / "build" / "bundled-resources"
+if BUNDLED_RESOURCES.is_dir() and (BUNDLED_RESOURCES / "manifest.json").is_file():
+    datas.append((str(BUNDLED_RESOURCES), "bundled-resources"))
+
 binaries: list[tuple[str, str]] = []
 hiddenimports: list[str] = [
     "dxband.creation.fun_asr_infer",

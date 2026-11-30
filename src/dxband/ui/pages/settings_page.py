@@ -172,32 +172,37 @@ class SettingsPage(QWidget):
         output_row.addWidget(self.refresh_output_devices_button)
         audio_layout.addLayout(output_row)
         audio_layout.addSpacing(14)
-        resources_caption = QLabel("创建所需资源", audio_panel)
+        self.resources_section = QWidget(audio_panel)
+        resources_section_layout = QVBoxLayout(self.resources_section)
+        resources_section_layout.setContentsMargins(0, 0, 0, 0)
+        resources_section_layout.setSpacing(11)
+        resources_caption = QLabel("创建所需资源", self.resources_section)
         resources_caption.setObjectName("settingsFieldLabel")
-        audio_layout.addWidget(resources_caption)
+        resources_section_layout.addWidget(resources_caption)
         resources_hint = QLabel(
             "一键下载并安装缺失的多媒体组件与模型，不显示具体模型名称",
-            audio_panel,
+            self.resources_section,
         )
         resources_hint.setObjectName("settingsPanelSubtitle")
         resources_hint.setWordWrap(True)
-        audio_layout.addWidget(resources_hint)
-        self.download_missing_button = QPushButton("下载缺失资源", audio_panel)
+        resources_section_layout.addWidget(resources_hint)
+        self.download_missing_button = QPushButton("下载缺失资源", self.resources_section)
         self.download_missing_button.setObjectName("settingsCompactButton")
         self.download_missing_button.clicked.connect(self.missing_resources_download_requested)
-        audio_layout.addWidget(self.download_missing_button)
+        resources_section_layout.addWidget(self.download_missing_button)
         self._ffmpeg_busy = False
         self._has_missing_resources = False
         self._model_rows: dict[str, ModelRoleRow] = {}
         self._model_busy_key: str | None = None
-        self.model_list = QFrame(audio_panel)
+        self.model_list = QFrame(self.resources_section)
         self.model_list.setObjectName("settingsModelList")
         model_list_layout = QVBoxLayout(self.model_list)
         model_list_layout.setContentsMargins(8, 8, 8, 8)
         model_list_layout.setSpacing(4)
         self.ffmpeg_row = ModelRoleRow(self.model_list)
         model_list_layout.addWidget(self.ffmpeg_row)
-        audio_layout.addWidget(self.model_list, 1)
+        resources_section_layout.addWidget(self.model_list, 1)
+        audio_layout.addWidget(self.resources_section, 1)
         workspace.addWidget(audio_panel)
 
         display_panel = QFrame(self)
@@ -494,6 +499,10 @@ class SettingsPage(QWidget):
         self.audience_font_combo.setCurrentIndex(max(0, index))
         self.audience_font_combo.blockSignals(False)
         self._update_audience_font_preview()
+
+    def set_creation_resources_visible(self, visible: bool) -> None:
+        """Hide the creation-resources block when the installer already seeded them."""
+        self.resources_section.setVisible(visible)
 
     def set_ffmpeg_status(
         self,

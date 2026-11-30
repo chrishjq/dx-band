@@ -5,11 +5,13 @@ import os
 import sys
 from pathlib import Path
 
+from dxband.services.bundled_resources import seed_bundled_resources
 from dxband.services.ffmpeg_tools import ensure_ffmpeg_on_path
 
 
 def configure_runtime_environment() -> None:
-    """让本机与托管的 FFmpeg，以及 macOS Homebrew 命令可被查找到。"""
+    """Seed packaged resources, then make FFmpeg / Homebrew tools discoverable."""
+    seed_bundled_resources()
     ensure_ffmpeg_on_path()
     candidates: list[Path] = []
     if sys.platform == "darwin":

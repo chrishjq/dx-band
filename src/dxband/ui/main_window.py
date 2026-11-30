@@ -375,6 +375,14 @@ class MainWindow(QMainWindow):
             self._refresh_model_statuses()
 
     def _refresh_model_statuses(self) -> None:
+        from dxband.services.bundled_resources import (
+            should_show_creation_resources_settings,
+        )
+
+        show_resources = should_show_creation_resources_settings()
+        self.settings_page.set_creation_resources_visible(show_resources)
+        if not show_resources:
+            return
         busy_key = self._model_download_key
         ffmpeg = ffmpeg_status()
         model_statuses = list_model_role_status()
