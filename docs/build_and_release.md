@@ -133,7 +133,7 @@ $env:DX_BAND_PREPARE_MODELS = "1"
 
 ## 7. 合并 `latest.json` 与上传到更新服务器
 
-默认更新地址为：`http://106.55.161.238/dxband-updates/`。
+默认更新地址为：`http://106.55.161.238/dxband-updates/`（服务器独立目录 `/usr/local/nginx/html/dxband-updates/`，与完整安装包目录 `/usr/local/nginx/html/dxband-releases/` 分开维护）。
 
 ### 7.1 合并双平台 `latest.json`
 
@@ -158,8 +158,8 @@ uv run python scripts/generate_update_manifest.py \
 
 ### 7.2 上传顺序与回滚建议
 
-1. **先上传更新包**：将 `DX-Band-<版本号>-macos-arm64-app.zip` 和 `DX-Band-<版本号>-windows-x64-app.zip` 上传至 `dxband-updates/` 目录。
-2. **最后上传 `latest.json`**：确认 zip 上传完成后再覆盖 `dxband-updates/latest.json`，避免用户拉到清单时更新包尚未就绪。
+1. **先上传更新包**：将 `DX-Band-<版本号>-macos-arm64-app.zip` 和 `DX-Band-<版本号>-windows-x64-app.zip` 上传至服务器的 `/usr/local/nginx/html/dxband-updates/` 目录。
+2. **最后上传 `latest.json`**：确认 zip 上传完成后再覆盖 `/usr/local/nginx/html/dxband-updates/latest.json`，避免用户拉到清单时更新包尚未就绪。
 3. **版本保留与回滚**：
    - 服务器只需保留最新 1 个版本即可满足所有老版本一步直达升级；
    - 建议额外保留 **上一个版本** 的 zip 包作为备份，若新版本出现严重问题，将 `latest.json` 改回指向上一版本即可立刻回滚，确认稳定后再删除旧包。
