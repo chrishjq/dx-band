@@ -195,3 +195,64 @@ def test_variant_credit_labels_are_filtered(tmp_path: Path) -> None:
     assert [line.text for line in parser.parse(lrc, "歌名", "zh", 30_000).document.lines] == [
         "有人放烟花 有人追晚风"
     ]
+
+
+def test_parse_lyric_text_strips_pasted_lrc_timestamps_and_metadata() -> None:
+    pasted = (
+        "[ti:灰色轨迹]\n"
+        "[ar:Beyond]\n"
+        "[al:命运派对]\n"
+        "[offset:0]\n"
+        "[00:00.00]Beyond - 灰色轨迹\n"
+        "[00:01.00]词：刘卓辉\n"
+        "[00:02.00]曲：黄家驹\n"
+        "[00:05.00]（前奏）\n"
+        "[01:23.00]心一再回忆\n"
+        "[01:26.00][02:40.00]谁能为我去掩饰\n"
+        "[00:01:30.00]<01:30.00>到那<01:30.50>里都跟你\n"
+        "［01:35.20］要认清\n"
+        "# comment line\n"
+    )
+
+    document = parse_lyric_text(pasted, "Beyond-灰色轨迹", "zh", 240_000)
+
+    assert [line.text for line in document.lines] == [
+        "心一再回忆",
+        "谁能为我去掩饰",
+        "到那里都跟你",
+        "要认清",
+    ]
+
+
+def test_parse_lyric_text_strips_chinese_translations_for_english() -> None:
+    pasted = (
+        "[00:14.00]The snow glows white\n"
+        "[00:17.00]皑皑白雪\n"
+        "[00:21.00]Hello（你好）world\n"
+    )
+
+    document = parse_lyric_text(pasted, "Let It Go", "en", 30_000)
+
+    assert [line.text for line in document.lines] == [
+        "The snow glows white",
+        "Hello world",
+    ]
+
+
+def test_lrc_parser_strips_enhanced_word_timestamps_and_hour_timestamps(tmp_path: Path) -> None:
+    lrc = tmp_path / "enhanced.lrc"
+    lrc.write_text(
+        "[00:01:23.45]<01:23.45>心一<01:24.10>再回忆\n"
+        "[ 01:26.00 ]谁能为我\n",
+        encoding="utf-8",
+    )
+
+    parser = LrcParser()
+    text_only = parser.parse_text_only(lrc, "灰色轨迹", "zh", 240_000)
+    timed = parser.parse(lrc, "灰色轨迹", "zh", 240_000)
+
+    assert [line.text for line in text_only.lines] == ["心一再回忆", "谁能为我"]
+    assert [(line.start_ms, line.text) for line in timed.document.lines] == [
+        (83_450, "心一再回忆"),
+        (86_000, "谁能为我"),
+    ]

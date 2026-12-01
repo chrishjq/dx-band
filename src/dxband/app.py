@@ -8,7 +8,12 @@ from PySide6.QtWidgets import QApplication
 
 from dxband.services.runtime_environment import configure_runtime_environment
 from dxband.services.sleep_inhibitor import sleep_inhibitor
-from dxband.ui.branding import APP_DISPLAY_NAME, APP_NAME, application_icon
+from dxband.ui.branding import (
+    APP_DISPLAY_NAME,
+    APP_NAME,
+    application_icon,
+    configure_macos_app_name,
+)
 from dxband.ui.i18n import UiTranslator
 from dxband.ui.main_window import MainWindow
 from dxband.ui.theme import apply_professional_theme
@@ -20,6 +25,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(argv) if argv is not None else sys.argv
     configure_runtime_environment()
     configure_logging()
+    configure_macos_app_name()
     application = QApplication(arguments)
     application.setApplicationName(APP_NAME)
     application.setApplicationDisplayName(APP_DISPLAY_NAME)

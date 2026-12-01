@@ -507,13 +507,23 @@
         elements.toast.textContent = text; elements.toast.classList.add('show');
         clearTimeout(toast.timer); toast.timer = setTimeout(() => elements.toast.classList.remove('show'), 1800);
       };
+      let localFullscreen = false;
       const updateFullscreenControl = () => {
-        const active = Boolean(document.fullscreenElement);
+        const active = isLocalDisplay ? localFullscreen : Boolean(document.fullscreenElement);
         elements.fullscreen.textContent = active ? tr('退出', 'Exit') : tr('全屏', 'Full screen');
         elements.fullscreen.setAttribute('aria-label', active ? tr('退出全屏', 'Exit full screen') : tr('进入全屏', 'Enter full screen'));
         elements.fullscreen.setAttribute('aria-pressed', String(active));
       };
+      window.dxBandSetLocalFullscreen = (active) => {
+        localFullscreen = Boolean(active);
+        updateFullscreenControl();
+      };
       const toggleFullscreen = async () => {
+        if (isLocalDisplay) {
+          history.replaceState(null, '', location.pathname + location.search);
+          location.hash = 'dx-toggle-fullscreen';
+          return;
+        }
         try {
           if (document.fullscreenElement) await document.exitFullscreen();
           else await document.documentElement.requestFullscreen();
@@ -943,16 +953,24 @@
       const liveScoreWidth = () => window.innerWidth < 700
         ? window.innerWidth * .96 - 16
         : window.innerWidth * (window.innerWidth < 1280 ? .96 : .90) - 48;
+      const lyricTextWidth = (text) => Array.from(String(text || '')).reduce(
+        (width, ch) => width + (ch.charCodeAt(0) <= 0x7f ? .58 : 1), 0
+      );
       const lyricDemand = (row) => row.beats.reduce((demand, beat) => {
-        const plain = Array.from(String(beat.lyrics || '')).length;
+        const plain = lyricTextWidth(beat.lyrics);
         const units = (beat.lyric_units || []).reduce((length, unit) =>
-          length + Array.from(String(unit.text || '')).length, 0);
+          length + lyricTextWidth(unit.text), 0);
         const characters = Math.max(plain, units);
         return {
           characters: demand.characters + characters,
           labels: demand.labels + Number(characters > 0),
         };
       }, {characters: 0, labels: 0});
+      const isRowCrowded = (row, lyricSize, usableWidth) => {
+        if (row.layout !== 'bars') return false;
+        const demand = lyricDemand(row);
+        return demand.characters * lyricSize + demand.labels * 2 > usableWidth;
+      };
       const setLiveLyricSize = (rows) => {
         if (pdfExporting) return;
         const available = liveScoreWidth();
@@ -975,12 +993,10 @@
         const lyricSize = liveLyricBaseSize();
         for (const count of [4, 2]) {
           if (count > widthLimit) continue;
-          const crowded = buildRenderRows(state.song, count).some((row) => {
-            if (row.layout !== 'bars') return false;
-            const demand = lyricDemand(row);
-            return demand.characters * lyricSize + demand.labels * 2 > usableWidth;
-          });
-          if (!crowded) return count;
+          const barRows = buildRenderRows(state.song, count).filter((row) => row.layout === 'bars');
+          if (!barRows.length) return count;
+          const crowdedCount = barRows.filter((row) => isRowCrowded(row, lyricSize, usableWidth)).length;
+          if (crowdedCount * 4 <= barRows.length) return count;
         }
         return 1;
       };
@@ -1199,6 +1215,23 @@
           bars,
           beats: bars.flatMap(bar => bar.beats),
       });
+      const buildLiveRows = (song, barsPerRow) => {
+        const rows = buildRenderRows(song, barsPerRow);
+        if (barsPerRow <= 1) return rows;
+        const usableWidth = liveScoreWidth();
+        const lyricSize = liveLyricBaseSize();
+        const splitIfCrowded = (row) => {
+          if (row.layout !== 'bars' || row.bars.length <= 1 || !isRowCrowded(row, lyricSize, usableWidth)) {
+            return [row];
+          }
+          const mid = Math.ceil(row.bars.length / 2);
+          return [
+            ...splitIfCrowded(splitScoreRow(row, row.bars.slice(0, mid))),
+            ...splitIfCrowded(splitScoreRow(row, row.bars.slice(mid))),
+          ];
+        };
+        return rows.flatMap(splitIfCrowded);
+      };
       const buildPdfRows = (song) => {
         const rows = buildRenderRows(song, 4);
         const pdfBarWidth = 190 * 96 / 25.4 / 4;
@@ -1302,7 +1335,7 @@
           state.renderRows = []; updateScrollRail(); return;
         }
         state.barsPerRow = responsiveBarsPerRow();
-        state.renderRows = rowsOverride || (pdfExporting ? buildPdfRows(song) : buildRenderRows(song, state.barsPerRow));
+        state.renderRows = rowsOverride || (pdfExporting ? buildPdfRows(song) : buildLiveRows(song, state.barsPerRow));
         setLiveLyricSize(state.renderRows);
         elements.empty.hidden = true;
         elements.title.textContent = song.artist ? `${song.title} — ${song.artist}` : song.title;
@@ -1522,6 +1555,11 @@
       $('smaller').addEventListener('click', () => { fontScale -= .1; applyFontScale(); });
       $('larger').addEventListener('click', () => { fontScale += .1; applyFontScale(); });
       elements.fullscreen.addEventListener('click', toggleFullscreen);
+      document.addEventListener('dblclick', (event) => {
+        if (isPdfPage) return;
+        if (event.target.closest('button, select, input, a, .scroll-rail, .header-controls')) return;
+        toggleFullscreen();
+      });
       elements.exportPdf.addEventListener('click', exportPdf);
       elements.followPlayback.addEventListener('click', () => setAutoFollow(true));
       const scrollFromRail = (clientY) => {

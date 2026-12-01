@@ -14,7 +14,7 @@ from dxband.ui.render.output_window import OutputWindow
 class WebSingerWindow(OutputWindow):
     def __init__(self, url: str, font_size: int) -> None:
         super().__init__("歌手屏")
-        self.setWindowTitle("歌手屏（F11 全屏）")
+        self.setWindowTitle("歌手屏（双击或 F11 全屏）")
         self._font_size = max(24, font_size)
         self._remove_windowed_size_limits()
         self.browser = QWebEngineView(self)
@@ -22,6 +22,7 @@ class WebSingerWindow(OutputWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.browser)
         self.browser.loadFinished.connect(self._page_loaded)
+        self.browser.urlChanged.connect(self._url_changed)
         self.browser.setUrl(QUrl(url))
         self._fullscreen_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
         self._fullscreen_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
@@ -53,6 +54,14 @@ class WebSingerWindow(OutputWindow):
         self.browser.page().runJavaScript(
             f"window.dxBandSetSingerFontSize?.({self._font_size})"
         )
+
+    def _url_changed(self, url: QUrl) -> None:
+        if url.fragment() != "dx-toggle-fullscreen":
+            return
+        self.browser.page().runJavaScript(
+            "history.replaceState(null, '', location.pathname + location.search)"
+        )
+        self.toggle_fullscreen()
 
     def _leave_fullscreen(self) -> None:
         if self.isFullScreen():

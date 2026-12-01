@@ -72,9 +72,9 @@ def test_translator_does_not_scan_webengine_widgets(qtbot: QtBot) -> None:
         window.show()
         translator.set_language("en")
         qtbot.wait(400)
-        assert window.windowTitle() == "Singer Screen (F11 for full screen)"
+        assert window.windowTitle() == "Singer Screen (double-click or F11 for full screen)"
         translator.set_language("zh")
-        assert window.windowTitle() == "歌手屏（F11 全屏）"
+        assert window.windowTitle() == "歌手屏（双击或 F11 全屏）"
     finally:
         window.close()
         server.stop()

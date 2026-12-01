@@ -233,10 +233,18 @@ class CreationPipeline:
                 job.duration_ms,
             )
         language = timing_language(job.request.language, reference)
-        if language == "en" and job.request.lrc_path is not None:
-            reference = self.lrc_parser.parse_text_only(
-                job.request.lrc_path, job.request.title, "en", job.duration_ms
-            )
+        if language == "en":
+            if job.request.lrc_path is not None:
+                reference = self.lrc_parser.parse_text_only(
+                    job.request.lrc_path, job.request.title, "en", job.duration_ms
+                )
+            else:
+                reference = parse_lyric_text(
+                    job.request.lyrics_text or "",
+                    job.request.title,
+                    "en",
+                    job.duration_ms,
+                )
         reference = reference.model_copy(update={"language": language})
         cancellation.raise_if_cancelled()
         source_label = "LRC" if job.request.lrc_path is not None else "文本"

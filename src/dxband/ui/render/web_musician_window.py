@@ -19,7 +19,7 @@ from dxband.ui.render.output_window import OutputWindow
 class WebMusicianWindow(OutputWindow):
     def __init__(self, url: str, font_size: int) -> None:
         super().__init__("乐手屏")
-        self.setWindowTitle("乐手屏（F11 全屏）")
+        self.setWindowTitle("乐手屏（双击或 F11 全屏）")
         self._remove_windowed_size_limits()
         self._font_size = font_size
         self.browser = QWebEngineView(self)
@@ -63,18 +63,31 @@ class WebMusicianWindow(OutputWindow):
     def _page_loaded(self, loaded: bool) -> None:
         if loaded:
             self._apply_font_size()
+            self._sync_fullscreen_state()
 
     def _apply_font_size(self) -> None:
         scale = max(0.56, self._font_size / 32)
         self.browser.page().runJavaScript(f"window.dxBandSetFontScale?.({scale!r})")
 
+    def _sync_fullscreen_state(self) -> None:
+        active = "true" if self.isFullScreen() else "false"
+        self.browser.page().runJavaScript(f"window.dxBandSetLocalFullscreen?.({active})")
+
+    def toggle_fullscreen(self) -> None:
+        super().toggle_fullscreen()
+        self._sync_fullscreen_state()
+
     def _url_changed(self, url: QUrl) -> None:
-        if url.fragment() != "dx-export-pdf":
+        fragment = url.fragment()
+        if fragment not in {"dx-export-pdf", "dx-toggle-fullscreen"}:
             return
         self.browser.page().runJavaScript(
             "history.replaceState(null, '', location.pathname + location.search)"
         )
-        self._export_requested()
+        if fragment == "dx-export-pdf":
+            self._export_requested()
+        elif fragment == "dx-toggle-fullscreen":
+            self.toggle_fullscreen()
 
     def _export_requested(self) -> None:
         if self._pdf_exporting:

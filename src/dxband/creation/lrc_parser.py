@@ -5,12 +5,18 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from dxband.creation.lyric_text_parser import parse_lyric_text
+from dxband.creation.lyric_text_parser import (
+    LRC_METADATA_PATTERN,
+    LRC_TIMESTAMP_PATTERN,
+    parse_lyric_text,
+    strip_lrc_timestamps,
+    timestamp_match_to_ms,
+)
 from dxband.lyrics.metadata import is_lyric_metadata
 from dxband.models.lyric import LyricLine, LyricsDocument
 
-_TIMESTAMP_PATTERN = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
-_METADATA_PATTERN = re.compile(r"^\[([A-Za-z]+):(.*)\]$")
+_TIMESTAMP_PATTERN = LRC_TIMESTAMP_PATTERN
+_METADATA_PATTERN = LRC_METADATA_PATTERN
 _HAN_PATTERN = re.compile(r"[\u3400-\u9fff]")
 _HAN_AND_CJK_PUNCTUATION = re.compile(r"[\u3400-\u9fff\u3000-\u303f\uff00-\uff65]+")
 
@@ -51,7 +57,7 @@ class LrcParser:
                     continue
                 raise LrcParseError(f"无法解析 LRC 歌词行：{line}")
             timestamp = _TIMESTAMP_PATTERN.search(line)
-            phrase = _TIMESTAMP_PATTERN.sub("", line).strip()
+            phrase = strip_lrc_timestamps(line)
             if timestamp and is_lyric_metadata(phrase, title, self._timestamp_to_ms(timestamp, 0)):
                 continue
             if english and _HAN_PATTERN.search(phrase):
@@ -99,7 +105,7 @@ class LrcParser:
             start_times = [
                 self._timestamp_to_ms(timestamp, line_number) for timestamp in timestamps
             ]
-            lyric_text = _TIMESTAMP_PATTERN.sub("", line).strip()
+            lyric_text = strip_lrc_timestamps(line)
             if not lyric_text:
                 continue  # A timed blank line marks a pause between verses.
             if all(is_lyric_metadata(lyric_text, title, start_ms) for start_ms in start_times):
@@ -182,10 +188,7 @@ class LrcParser:
 
     @staticmethod
     def _timestamp_to_ms(match: re.Match[str], line_number: int) -> int:
-        minutes = int(match.group(1))
-        seconds = int(match.group(2))
-        if seconds >= 60:
-            raise LrcParseError(f"第 {line_number} 行秒数必须小于 60")
-        fraction = match.group(3) or "0"
-        fraction_ms = int(fraction.ljust(3, "0")[:3])
-        return minutes * 60_000 + seconds * 1000 + fraction_ms
+        try:
+            return timestamp_match_to_ms(match)
+        except ValueError as exc:
+            raise LrcParseError(f"第 {line_number} 行秒数必须小于 60") from exc

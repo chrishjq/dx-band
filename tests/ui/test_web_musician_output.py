@@ -14,10 +14,12 @@ from pytest import MonkeyPatch
 from pytestqt.qtbot import QtBot
 
 from dxband.services.web_musician_server import WebMusicianServer
+from dxband.services.web_singer_server import WebSingerServer
 from dxband.ui.controllers.playback_controller import PlaybackController
 from dxband.ui.dialogs.web_musician_dialog import WebMusicianDialog
 from dxband.ui.pages.playback_page import PlaybackPage
 from dxband.ui.render.web_musician_window import WebMusicianWindow
+from dxband.ui.render.web_singer_window import WebSingerWindow
 from dxband.ui.services.screen_manager import ScreenManager
 from dxband.ui.services.settings_service import SettingsService
 
@@ -1535,3 +1537,138 @@ def test_browser_musician_pdf_uses_separate_page(qtbot: QtBot) -> None:
     finally:
         browser.close()
         server.stop()
+
+
+def test_single_dense_bar_does_not_force_whole_song_to_one_bar_per_row(qtbot: QtBot) -> None:
+    server = WebMusicianServer()
+    server.start(preferred_port=0)
+    assert server.url is not None
+    rows = []
+    for bar in range(16):
+        beats = []
+        for beat in range(4):
+            lyrics = "心一再回忆谁能为我去掩饰" if bar == 0 else "再回"
+            beats.append(
+                {
+                    "at_ms": 2000 * bar + 500 * beat,
+                    "bar_start": beat == 0,
+                    "chord_modes": {"degree": ["6m"], "chord": ["Am"]},
+                    "lyrics": lyrics,
+                }
+            )
+        rows.append(
+            {
+                "layout": "bars",
+                "score_bar": True,
+                "start_ms": 2000 * bar,
+                "end_ms": 2000 * (bar + 1),
+                "beats": beats,
+            }
+        )
+    server.set_song(
+        {
+            "title": "灰色轨迹",
+            "artist": "Beyond",
+            "original_key": "A",
+            "bpm": 72,
+            "beats_per_bar": 4,
+            "rows": rows,
+        }
+    )
+    browser = QWebEngineView()
+    qtbot.addWidget(browser)
+    browser.setFixedSize(1280, 800)
+    browser.show()
+    browser.setUrl(QUrl(server.local_url))
+    try:
+        readings: list[object] = []
+
+        def read_row_bars() -> list[int] | None:
+            browser.page().runJavaScript(
+                "JSON.stringify(Array.from(document.querySelectorAll('.bar-grid'))"
+                ".map(grid => grid.querySelectorAll('.bar-measure').length))",
+                readings.append,
+            )
+            if not readings or not isinstance(readings[-1], str):
+                return None
+            counts = json.loads(readings[-1])
+            return counts if counts else None
+
+        qtbot.waitUntil(lambda: read_row_bars() is not None, timeout=10000)
+        counts = read_row_bars()
+        assert counts is not None
+        assert sum(counts) == 16
+        assert counts[-1] == 4
+        assert counts.count(4) == 3
+        assert counts[0] < 4
+    finally:
+        browser.close()
+        server.stop()
+
+
+def test_musician_and_singer_windows_toggle_fullscreen_on_double_click(
+    qtbot: QtBot, monkeypatch: MonkeyPatch
+) -> None:
+    musician_server = WebMusicianServer()
+    singer_server = WebSingerServer()
+    musician_server.start(preferred_port=0)
+    singer_server.start(preferred_port=0)
+    assert musician_server.local_url is not None
+    assert singer_server.local_url is not None
+    musician = WebMusicianWindow(musician_server.local_url, 32)
+    singer = WebSingerWindow(singer_server.local_url, 42)
+    qtbot.addWidget(musician)
+    qtbot.addWidget(singer)
+    toggles = {"musician": 0, "singer": 0}
+    monkeypatch.setattr(
+        musician,
+        "toggle_fullscreen",
+        lambda: toggles.__setitem__("musician", toggles["musician"] + 1),
+    )
+    monkeypatch.setattr(
+        singer,
+        "toggle_fullscreen",
+        lambda: toggles.__setitem__("singer", toggles["singer"] + 1),
+    )
+    musician.show()
+    singer.show()
+    try:
+        ready = {"musician": False, "singer": False}
+
+        def check_loaded() -> bool:
+            musician.browser.page().runJavaScript(
+                "Boolean(document.getElementById('stage'))",
+                lambda value: ready.__setitem__("musician", bool(value)),
+            )
+            singer.browser.page().runJavaScript(
+                "Boolean(document.getElementById('lyrics'))",
+                lambda value: ready.__setitem__("singer", bool(value)),
+            )
+            return ready["musician"] and ready["singer"]
+
+        qtbot.waitUntil(check_loaded, timeout=10000)
+        musician.browser.page().runJavaScript(
+            "document.getElementById('larger')"
+            ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))"
+        )
+        singer.browser.page().runJavaScript(
+            "document.getElementById('larger')"
+            ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))"
+        )
+        qtbot.wait(300)
+        assert toggles == {"musician": 0, "singer": 0}
+
+        musician.browser.page().runJavaScript(
+            "document.getElementById('stage')"
+            ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))"
+        )
+        singer.browser.page().runJavaScript(
+            "document.getElementById('lyrics')"
+            ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))"
+        )
+        qtbot.waitUntil(lambda: toggles == {"musician": 1, "singer": 1}, timeout=10000)
+    finally:
+        musician.close()
+        singer.close()
+        musician_server.stop()
+        singer_server.stop()
