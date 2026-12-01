@@ -3,6 +3,7 @@
 
 import importlib.util
 import subprocess
+import sys
 from dataclasses import dataclass
 
 from dxband.services.ffmpeg_tools import resolve_ffmpeg, resolve_ffprobe
@@ -48,25 +49,36 @@ class EnvironmentChecker:
 
     @staticmethod
     def _probe_cuda() -> bool:
-        code = (
-            "import torch; "
-            "assert torch.cuda.is_available(); "
-            "x=torch.ones((8,8), device='cuda'); "
-            "y=x@x; "
-            "assert float(y[0,0].cpu()) == 8.0; "
-            "torch.cuda.synchronize()"
-        )
-        return EnvironmentChecker._run_torch_probe(code)
+        if sys.platform == "darwin":
+            return False
+        return EnvironmentChecker._probe_device("cuda")
 
     @staticmethod
     def _probe_mps() -> bool:
-        code = (
-            "import torch; "
-            "assert torch.backends.mps.is_available(); "
-            "x=torch.ones((8,8), device='mps'); "
-            "y=x@x; "
-            "assert float(y[0,0].cpu()) == 8.0; "
+        if sys.platform != "darwin":
+            return False
+        return EnvironmentChecker._probe_device("mps")
+
+    @staticmethod
+    def _probe_device(device: str) -> bool:
+        availability = (
+            "torch.backends.mps.is_available()"
+            if device == "mps"
+            else "torch.cuda.is_available()"
+        )
+        synchronize = (
             "torch.mps.synchronize()"
+            if device == "mps"
+            else "torch.cuda.synchronize()"
+        )
+        code = (
+            "import sys, torch; "
+            f"sys.exit(1) if not {availability} else None; "
+            f"x=torch.ones((8,8), device={device!r}); "
+            "y=x@x; "
+            "ok=float(y[0,0].cpu()) == 8.0; "
+            f"{synchronize}; "
+            "sys.exit(0 if ok else 1)"
         )
         return EnvironmentChecker._run_torch_probe(code)
 

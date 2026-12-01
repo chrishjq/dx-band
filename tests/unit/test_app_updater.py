@@ -1,0 +1,309 @@
+# SPDX-FileCopyrightText: 2026 DX Band
+# SPDX-License-Identifier: GPL-3.0-only
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dxband.services import app_updater
+
+
+def test_parse_update_manifest_detects_newer_version_and_resolves_url() -> None:
+    payload = {
+        "version": "2026.12.5.1",
+        "release_notes": "优化性能",
+        "platforms": {
+            "macos-arm64": {
+                "url": "DX-Band-2026.12.5.1-macos-arm64-app.zip",
+                "sha256": "abc123",
+                "size": 700_000_000,
+            }
+        },
+    }
+    result = app_updater.parse_update_manifest(
+        payload,
+        current_version="2026.11.30.1",
+        platform="macos-arm64",
+        manifest_url="http://106.55.161.238/dxband-updates/latest.json",
+    )
+    assert result.update_available is True
+    assert result.update is not None
+    assert result.update.version == "2026.12.5.1"
+    assert result.update.release_notes == "优化性能"
+    assert (
+        result.update.artifact.url
+        == "http://106.55.161.238/dxband-updates/DX-Band-2026.12.5.1-macos-arm64-app.zip"
+    )
+    assert result.update.artifact.sha256 == "abc123"
+    assert result.update.artifact.size == 700_000_000
+
+
+def test_parse_update_manifest_ignores_same_or_older_version() -> None:
+    payload = {
+        "version": "2026.11.30.1",
+        "platforms": {
+            "macos-arm64": {
+                "url": "https://example.com/app.zip",
+                "sha256": "abc",
+                "size": 100,
+            }
+        },
+    }
+    same = app_updater.parse_update_manifest(
+        payload, current_version="2026.11.30.1", platform="macos-arm64"
+    )
+    assert same.update_available is False
+    assert same.update is None
+
+    older = app_updater.parse_update_manifest(
+        payload, current_version="2026.12.1.1", platform="macos-arm64"
+    )
+    assert older.update_available is False
+
+
+def test_parse_update_manifest_ignores_unlisted_platform() -> None:
+    payload = {
+        "version": "2026.12.5.1",
+        "platforms": {
+            "windows-x64": {
+                "url": "https://example.com/win.zip",
+                "sha256": "abc",
+            }
+        },
+    }
+    result = app_updater.parse_update_manifest(
+        payload, current_version="2026.11.30.1", platform="macos-arm64"
+    )
+    assert result.update_available is False
+
+
+class _FakeHTTPResponse:
+    def __init__(self, data: bytes, *, status: int = 200) -> None:
+        self._stream = io.BytesIO(data)
+        self.status = status
+        self.headers = {"Content-Length": str(len(data))}
+
+    def read(self, size: int = -1) -> bytes:
+        return self._stream.read(size)
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+def test_download_update_verifies_sha256_and_skips_cached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    content = b"fake-app-zip-payload" * 100
+    digest = hashlib.sha256(content).hexdigest()
+    update = app_updater.UpdateInfo(
+        version="2026.12.5.1",
+        release_notes="",
+        platform="macos-arm64",
+        artifact=app_updater.UpdateArtifact(
+            url="http://106.55.161.238/dxband-updates/DX-Band-2026.12.5.1-macos-arm64-app.zip",
+            sha256=digest,
+            size=len(content),
+        ),
+    )
+
+    calls: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: float = 30.0) -> _FakeHTTPResponse:
+        calls.append(request)
+        return _FakeHTTPResponse(content)
+
+    monkeypatch.setattr(app_updater.urllib.request, "urlopen", fake_urlopen)
+
+    progress_events: list[tuple[int, int | None]] = []
+    downloaded = app_updater.download_update(
+        update,
+        destination_dir=tmp_path,
+        progress_callback=lambda r, t: progress_events.append((r, t)),
+    )
+    assert downloaded.is_file()
+    assert downloaded.read_bytes() == content
+    assert len(calls) == 1
+    assert progress_events[-1] == (len(content), len(content))
+
+    # Second call reuses the verified file without network traffic.
+    cached = app_updater.download_update(update, destination_dir=tmp_path)
+    assert cached == downloaded
+    assert len(calls) == 1
+
+
+def test_download_update_resumes_partial_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    content = b"0123456789abcdef" * 20
+    digest = hashlib.sha256(content).hexdigest()
+    filename = "DX-Band-2026.12.5.1-macos-arm64-app.zip"
+    partial = tmp_path / f"{filename}.partial"
+    partial.write_bytes(content[:50])
+
+    update = app_updater.UpdateInfo(
+        version="2026.12.5.1",
+        release_notes="",
+        platform="macos-arm64",
+        artifact=app_updater.UpdateArtifact(
+            url=f"http://106.55.161.238/dxband-updates/{filename}",
+            sha256=digest,
+            size=len(content),
+        ),
+    )
+
+    seen_ranges: list[str | None] = []
+
+    def fake_urlopen(request: Any, timeout: float = 30.0) -> _FakeHTTPResponse:
+        seen_ranges.append(request.get_header("Range"))
+        return _FakeHTTPResponse(content[50:], status=206)
+
+    monkeypatch.setattr(app_updater.urllib.request, "urlopen", fake_urlopen)
+
+    downloaded = app_updater.download_update(update, destination_dir=tmp_path)
+    assert seen_ranges == ["bytes=50-"]
+    assert downloaded.read_bytes() == content
+
+
+def test_download_update_rejects_bad_sha256(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    update = app_updater.UpdateInfo(
+        version="2026.12.5.1",
+        release_notes="",
+        platform="macos-arm64",
+        artifact=app_updater.UpdateArtifact(
+            url="http://106.55.161.238/dxband-updates/app.zip",
+            sha256="0" * 64,
+            size=10,
+        ),
+    )
+    monkeypatch.setattr(
+        app_updater.urllib.request,
+        "urlopen",
+        lambda _req, timeout=30.0: _FakeHTTPResponse(b"corrupted!"),
+    )
+    with pytest.raises(app_updater.UpdateVerificationError):
+        app_updater.download_update(update, destination_dir=tmp_path)
+    assert not (tmp_path / "app.zip").exists()
+    assert not (tmp_path / "app.zip.partial").exists()
+
+
+def test_download_update_supports_cancellation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    update = app_updater.UpdateInfo(
+        version="2026.12.5.1",
+        release_notes="",
+        platform="macos-arm64",
+        artifact=app_updater.UpdateArtifact(
+            url="http://106.55.161.238/dxband-updates/app.zip",
+            sha256="0" * 64,
+            size=10,
+        ),
+    )
+    monkeypatch.setattr(
+        app_updater.urllib.request,
+        "urlopen",
+        lambda _req, timeout=30.0: _FakeHTTPResponse(b"hello"),
+    )
+    with pytest.raises(app_updater.UpdateCancelledError):
+        app_updater.download_update(update, destination_dir=tmp_path, cancel_event=cancel)
+
+
+def test_locate_staged_payload_macos_and_windows(tmp_path: Path) -> None:
+    mac_stage = tmp_path / "mac"
+    mac_exe = mac_stage / "DX Band.app" / "Contents" / "MacOS" / "DX Band"
+    mac_exe.parent.mkdir(parents=True)
+    mac_exe.write_bytes(b"bin")
+    assert (
+        app_updater._locate_staged_payload(mac_stage, platform_name="darwin")
+        == mac_stage / "DX Band.app"
+    )
+
+    win_stage = tmp_path / "win"
+    win_exe = win_stage / "DX Band" / "DX Band.exe"
+    win_exe.parent.mkdir(parents=True)
+    win_exe.write_bytes(b"exe")
+    assert (
+        app_updater._locate_staged_payload(win_stage, platform_name="win32")
+        == win_stage / "DX Band"
+    )
+
+
+def test_updater_scripts_include_backup_and_rollback(tmp_path: Path) -> None:
+    mac_script = app_updater._build_macos_updater_script(
+        old_pid=12345,
+        target_app=Path("/Applications/DX Band.app"),
+        staged_app=tmp_path / "DX Band.app",
+        stage_dir=tmp_path,
+        archive_path=tmp_path / "app.zip",
+        script_path=tmp_path / "apply.sh",
+    )
+    assert "OLD_PID=12345" in mac_script
+    assert 'mv "$TARGET" "$BACKUP"' in mac_script
+    assert 'mv "$BACKUP" "$TARGET"' in mac_script
+    assert 'open "$TARGET"' in mac_script
+
+    win_script = app_updater._build_windows_updater_script(
+        old_pid=67890,
+        target_dir=Path(r"D:\DX Band"),
+        staged_dir=tmp_path / "DX Band",
+        stage_dir=tmp_path,
+        archive_path=tmp_path / "app.zip",
+        script_path=tmp_path / "apply.ps1",
+    )
+    assert "$OldPid = 67890" in win_script
+    assert "Move-Item -Force $Target $Backup" in win_script
+    assert "Move-Item -Force $Backup $Target" in win_script
+    assert "Start-Process -FilePath $Exe" in win_script
+
+
+def test_generate_update_manifest_merges_platforms_for_same_version(tmp_path: Path) -> None:
+    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    try:
+        import generate_update_manifest
+    finally:
+        sys.path.remove(str(scripts_dir))
+
+    manifest = tmp_path / "latest.json"
+    mac_zip = tmp_path / "DX-Band-2026.12.5.1-macos-arm64-app.zip"
+    win_zip = tmp_path / "DX-Band-2026.12.5.1-windows-x64-app.zip"
+    mac_zip.write_bytes(b"mac-bytes")
+    win_zip.write_bytes(b"win-bytes")
+
+    generate_update_manifest.build_manifest(
+        manifest_path=manifest,
+        version="2026.12.5.1",
+        platform="macos-arm64",
+        artifact=mac_zip,
+        base_url="http://106.55.161.238/dxband-updates",
+        release_notes="修复若干问题",
+    )
+    generate_update_manifest.build_manifest(
+        manifest_path=manifest,
+        version="2026.12.5.1",
+        platform="windows-x64",
+        artifact=win_zip,
+        base_url="http://106.55.161.238/dxband-updates",
+    )
+
+    loaded = json.loads(manifest.read_text(encoding="utf-8"))
+    assert loaded["version"] == "2026.12.5.1"
+    assert loaded["release_notes"] == "修复若干问题"
+    assert set(loaded["platforms"].keys()) == {"macos-arm64", "windows-x64"}
+    assert loaded["platforms"]["macos-arm64"]["size"] == len(b"mac-bytes")
+    assert loaded["platforms"]["windows-x64"]["size"] == len(b"win-bytes")

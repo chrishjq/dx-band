@@ -82,10 +82,8 @@ def should_show_creation_resources_settings() -> bool:
     """Packaged builds hide the download UI once resources are present."""
     if not is_frozen():
         return True
-    if resources_already_seeded() and creation_resources_complete():
-        return False
-    # Incomplete package / first seed failure: keep repair downloads visible.
-    return True
+    # Incomplete package / first seed failure / new model role: keep repair downloads visible.
+    return not creation_resources_complete()
 
 
 def _copy_tree(source: Path, destination: Path) -> None:

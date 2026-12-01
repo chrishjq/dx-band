@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 import logging
+import os
 import queue
 import threading
 from dataclasses import replace
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
@@ -39,6 +41,17 @@ from dxband.creation.model_download import (
 )
 from dxband.creation.package_validator import SongPackage
 from dxband.resource_paths import CONTROL_ICON_ROOT
+from dxband.services.app_updater import (
+    UpdateCancelledError,
+    UpdateCheckResult,
+    UpdateInfo,
+    can_self_update,
+    check_for_update,
+    download_update,
+    format_size_mb,
+    stage_and_launch_updater,
+)
+from dxband.services.bundle_paths import is_frozen
 from dxband.services.ffmpeg_tools import (
     FFMPEG_LABEL,
     ensure_ffmpeg_ready,
@@ -171,10 +184,16 @@ class MainWindow(QMainWindow):
             lambda item: self._navigation_changed(self.navigation.row(item))
         )
         sidebar_layout.addWidget(self.navigation, 1)
+        self.update_system_button = QPushButton("更新系统", sidebar)
+        self.update_system_button.setObjectName("sidebarUpdateButton")
+        self.update_system_button.setProperty("hasUpdate", False)
+        self.update_system_button.clicked.connect(self._open_system_update)
         self.version_label = QLabel(f"版本 {__version__}", sidebar)
         self.version_label.setObjectName("sidebarVersion")
         self.version_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sidebar_layout.addSpacing(8)
+        sidebar_layout.addWidget(self.update_system_button)
+        sidebar_layout.addSpacing(4)
         sidebar_layout.addWidget(self.version_label)
 
         layout.addWidget(sidebar)
@@ -262,6 +281,18 @@ class MainWindow(QMainWindow):
         self.settings_page.missing_resources_download_requested.connect(
             self._download_missing_resources
         )
+        self.settings_page.set_update_version(__version__)
+        self.settings_page.check_update_requested.connect(self._check_for_updates)
+        self.settings_page.install_update_requested.connect(self._install_system_update)
+        self.settings_page.cancel_update_requested.connect(self._cancel_system_update)
+        self._update_messages: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
+        self._update_thread: threading.Thread | None = None
+        self._update_cancel_event: threading.Event | None = None
+        self._available_update: UpdateInfo | None = None
+        self._creation_active = False
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(100)
+        self._update_timer.timeout.connect(self._drain_update_messages)
         self._model_download_messages: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self._model_download_thread: threading.Thread | None = None
         self._model_download_key: str | None = None
@@ -287,7 +318,7 @@ class MainWindow(QMainWindow):
         self.library_page.load_requested.connect(self._clear_pending_playlist_entry)
         self.create_song_page.back_to_library_requested.connect(self._show_library)
         self.creation_controller.creation_active_changed.connect(
-            self.library_page.set_creation_active
+            self._set_creation_active
         )
         self.library_page.add_to_playlist_requested.connect(self._add_to_playlist)
         self.playlist_page.load_requested.connect(self._load_playlist_song)
@@ -304,6 +335,8 @@ class MainWindow(QMainWindow):
             child.installEventFilter(self)
         self.navigation.setCurrentRow(self._navigation_index(self.playback_page))
         self.playback_controller.restore_web_displays()
+        if is_frozen() or os.environ.get("DX_BAND_ENABLE_UPDATE_CHECK") == "1":
+            QTimer.singleShot(3000, self._check_for_updates_silently)
 
     def _load_for_playback(self, package: object) -> None:
         self._song_load_in_progress = True
@@ -996,6 +1029,197 @@ class MainWindow(QMainWindow):
         self.settings_page.show_status(f"观众屏字体已应用：{resource.name}")
         self.playback_page.show_status(f"观众屏字体已应用：{resource.name}")
 
+    def _set_creation_active(self, active: bool) -> None:
+        self._creation_active = active
+        self.library_page.set_creation_active(active)
+
+    def _set_sidebar_update_badge(self, has_update: bool) -> None:
+        self.update_system_button.setText("更新系统 · 新版本" if has_update else "更新系统")
+        self.update_system_button.setProperty("hasUpdate", has_update)
+        self.update_system_button.style().unpolish(self.update_system_button)
+        self.update_system_button.style().polish(self.update_system_button)
+
+    def _open_system_update(self) -> None:
+        self.navigation.setCurrentRow(self._navigation_index(self.settings_page))
+        if self._update_thread is not None and self._update_thread.is_alive():
+            return
+        if self._available_update is None:
+            self._check_for_updates(silent=False)
+
+    def _check_for_updates_silently(self) -> None:
+        self._check_for_updates(silent=True)
+
+    def _check_for_updates(self, silent: bool = False) -> None:
+        if self._update_thread is not None and self._update_thread.is_alive():
+            if not silent:
+                self.settings_page.show_status("正在执行系统更新任务，请稍候", trusted=True)
+            return
+        if not silent:
+            self.settings_page.set_update_checking()
+        self._update_timer.start()
+        self._update_thread = threading.Thread(
+            target=self._check_for_updates_worker,
+            args=(silent,),
+            name="app-update-check",
+            daemon=True,
+        )
+        self._update_thread.start()
+
+    def _check_for_updates_worker(self, silent: bool) -> None:
+        try:
+            result = check_for_update()
+        except Exception as exc:
+            self._update_messages.put(("check_failed", (silent, str(exc))))
+        else:
+            self._update_messages.put(("check_done", (silent, result)))
+
+    def _install_system_update(self) -> None:
+        update = self._available_update
+        if update is None:
+            self._check_for_updates(silent=False)
+            return
+        if not can_self_update():
+            self.settings_page.show_status(
+                "当前为源码运行环境，仅正式安装包支持自动更新", trusted=True
+            )
+            return
+        if self._update_thread is not None and self._update_thread.is_alive():
+            self.settings_page.show_status("正在下载主程序更新，请稍候", trusted=True)
+            return
+        cancel_event = threading.Event()
+        self._update_cancel_event = cancel_event
+        self.settings_page.set_update_downloading(0, update.artifact.size or None)
+        self._update_timer.start()
+        self._update_thread = threading.Thread(
+            target=self._download_update_worker,
+            args=(update, cancel_event),
+            name="app-update-download",
+            daemon=True,
+        )
+        self._update_thread.start()
+
+    def _download_update_worker(
+        self, update: UpdateInfo, cancel_event: threading.Event
+    ) -> None:
+        def _progress(received: int, total: int | None) -> None:
+            self._update_messages.put(("download_progress", (received, total)))
+
+        try:
+            archive_path = download_update(
+                update,
+                progress_callback=_progress,
+                cancel_event=cancel_event,
+            )
+        except UpdateCancelledError:
+            self._update_messages.put(("download_cancelled", update))
+        except Exception as exc:
+            self._update_messages.put(("download_failed", (update, str(exc))))
+        else:
+            self._update_messages.put(("download_done", (update, archive_path)))
+
+    def _cancel_system_update(self) -> None:
+        if self._update_cancel_event is not None:
+            self._update_cancel_event.set()
+            self.settings_page.cancel_update_button.setEnabled(False)
+
+    def _drain_update_messages(self) -> None:
+        processed = False
+        while True:
+            try:
+                kind, payload = self._update_messages.get_nowait()
+            except queue.Empty:
+                break
+            processed = True
+            if kind == "check_done":
+                silent, result = payload
+                self._handle_update_check_done(silent, result)
+            elif kind == "check_failed":
+                silent, message = payload
+                self._update_thread = None
+                if not silent:
+                    self.settings_page.set_update_error(
+                        message, can_retry_install=self._available_update is not None
+                    )
+            elif kind == "download_progress":
+                received, total = payload
+                self.settings_page.set_update_downloading(received, total)
+            elif kind == "download_cancelled":
+                update = payload
+                self._update_thread = None
+                self._update_cancel_event = None
+                self._show_available_update(update)
+                self.settings_page.show_status("已取消下载更新（已保留断点续传进度）", trusted=True)
+            elif kind == "download_failed":
+                _update, message = payload
+                self._update_thread = None
+                self._update_cancel_event = None
+                self.settings_page.set_update_error(message, can_retry_install=True)
+            elif kind == "download_done":
+                update, archive_path = payload
+                self._update_thread = None
+                self._update_cancel_event = None
+                self._apply_downloaded_update(update, archive_path)
+        if not processed and (self._update_thread is None or not self._update_thread.is_alive()):
+            self._update_timer.stop()
+
+    def _show_available_update(self, update: UpdateInfo) -> None:
+        self._available_update = update
+        self._set_sidebar_update_badge(True)
+        self.settings_page.set_update_available(
+            update.version,
+            format_size_mb(update.artifact.size),
+            update.release_notes,
+            can_install=can_self_update(),
+        )
+
+    def _handle_update_check_done(self, silent: bool, result: UpdateCheckResult) -> None:
+        self._update_thread = None
+        if result.update_available and result.update is not None:
+            self._show_available_update(result.update)
+            return
+        self._available_update = None
+        self._set_sidebar_update_badge(False)
+        if not silent:
+            self.settings_page.set_update_idle(
+                f"当前版本 {result.current_version} 已是最新"
+            )
+
+    def _apply_downloaded_update(self, update: UpdateInfo, archive_path: Path) -> None:
+        if self.playback_controller.is_playing or self._creation_active:
+            self._show_available_update(update)
+            QMessageBox.warning(
+                self,
+                "暂无法重启更新",
+                "当前正在播放演出或制作歌曲，请先停止当前任务后再次点击「立即更新」（无需重新下载）。",
+            )
+            return
+        reply = QMessageBox.question(
+            self,
+            "安装系统更新",
+            f"新版本 {update.version} 已下载并校验完成。\n"
+            "点击「是」将关闭软件、替换主程序并自动重启（已安装的模型与歌曲库不受影响）。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            self._show_available_update(update)
+            return
+        self.settings_page.set_update_applying()
+        QApplication.processEvents()
+        try:
+            stage_and_launch_updater(archive_path)
+        except Exception as exc:
+            LOGGER.warning("failed to launch system updater: %s", exc)
+            self.settings_page.set_update_error(str(exc), can_retry_install=True)
+            QMessageBox.critical(self, "更新失败", str(exc))
+            return
+        self.playback_controller.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._update_cancel_event is not None:
+            self._update_cancel_event.set()
         self.playback_controller.close()
         super().closeEvent(event)

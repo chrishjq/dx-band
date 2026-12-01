@@ -98,6 +98,9 @@ class SettingsPage(QWidget):
     language_changed = Signal(str)
     refresh_output_devices_requested = Signal()
     missing_resources_download_requested = Signal()
+    check_update_requested = Signal()
+    install_update_requested = Signal()
+    cancel_update_requested = Signal()
     background_video_upload_requested = Signal(object)
     background_video_delete_requested = Signal(str)
     audience_font_changed = Signal(str)
@@ -172,6 +175,57 @@ class SettingsPage(QWidget):
         output_row.addWidget(self.refresh_output_devices_button)
         audio_layout.addLayout(output_row)
         audio_layout.addSpacing(14)
+
+        self.update_section = QWidget(audio_panel)
+        update_section_layout = QVBoxLayout(self.update_section)
+        update_section_layout.setContentsMargins(0, 0, 0, 0)
+        update_section_layout.setSpacing(8)
+        update_header = QHBoxLayout()
+        update_header.setSpacing(6)
+        update_caption = QLabel("系统更新", self.update_section)
+        update_caption.setObjectName("settingsFieldLabel")
+        self.update_version_label = QLabel("", self.update_section)
+        self.update_version_label.setObjectName("settingsPanelSubtitle")
+        update_header.addWidget(update_caption)
+        update_header.addStretch(1)
+        update_header.addWidget(self.update_version_label)
+        update_section_layout.addLayout(update_header)
+        self.update_status_label = QLabel(
+            "仅更新主程序，不影响已安装的模型与歌曲库",
+            self.update_section,
+        )
+        self.update_status_label.setObjectName("settingsPanelSubtitle")
+        self.update_status_label.setWordWrap(True)
+        update_section_layout.addWidget(self.update_status_label)
+        self.update_progress_bar = QProgressBar(self.update_section)
+        self.update_progress_bar.setObjectName("settingsUpdateProgress")
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.setTextVisible(True)
+        self.update_progress_bar.setVisible(False)
+        update_section_layout.addWidget(self.update_progress_bar)
+        update_actions = QHBoxLayout()
+        update_actions.setSpacing(BUTTON_ROW_SPACING)
+        self.check_update_button = QPushButton("检查更新", self.update_section)
+        self.check_update_button.setObjectName("settingsCompactButton")
+        self.check_update_button.clicked.connect(self.check_update_requested)
+        self.install_update_button = QPushButton("立即更新", self.update_section)
+        self.install_update_button.setObjectName("settingsCompactButton")
+        self.install_update_button.setProperty("role", "accent")
+        self.install_update_button.setVisible(False)
+        self.install_update_button.clicked.connect(self.install_update_requested)
+        self.cancel_update_button = QPushButton("取消", self.update_section)
+        self.cancel_update_button.setObjectName("settingsCompactButton")
+        self.cancel_update_button.setVisible(False)
+        self.cancel_update_button.clicked.connect(self.cancel_update_requested)
+        update_actions.addWidget(self.check_update_button)
+        update_actions.addWidget(self.install_update_button)
+        update_actions.addWidget(self.cancel_update_button)
+        update_actions.addStretch(1)
+        update_section_layout.addLayout(update_actions)
+        audio_layout.addWidget(self.update_section)
+        audio_layout.addSpacing(12)
+
         self.resources_section = QWidget(audio_panel)
         resources_section_layout = QVBoxLayout(self.resources_section)
         resources_section_layout.setContentsMargins(0, 0, 0, 0)
@@ -644,6 +698,85 @@ class SettingsPage(QWidget):
         target.setProperty("state", "busy")
         target.style().unpolish(target)
         target.style().polish(target)
+
+    def set_update_version(self, version: str) -> None:
+        self.update_version_label.setText(f"当前 {version}")
+
+    def set_update_idle(self, message: str = "仅更新主程序，不影响已安装的模型与歌曲库") -> None:
+        self.update_status_label.setText(message)
+        self.update_progress_bar.setVisible(False)
+        self.check_update_button.setEnabled(True)
+        self.check_update_button.setVisible(True)
+        self.install_update_button.setVisible(False)
+        self.install_update_button.setEnabled(True)
+        self.cancel_update_button.setVisible(False)
+
+    def set_update_checking(self) -> None:
+        self.update_status_label.setText("正在检查新版本…")
+        self.update_progress_bar.setVisible(False)
+        self.check_update_button.setEnabled(False)
+        self.install_update_button.setVisible(False)
+        self.cancel_update_button.setVisible(False)
+
+    def set_update_available(
+        self,
+        version: str,
+        size_text: str = "",
+        release_notes: str = "",
+        *,
+        can_install: bool = True,
+    ) -> None:
+        summary = f"发现新版本 {version}"
+        if size_text:
+            summary = f"{summary}（约 {size_text}）"
+        if release_notes:
+            summary = f"{summary}\n{release_notes}"
+        if not can_install:
+            summary = f"{summary}\n当前为源码运行环境，仅正式安装包支持自动更新"
+        self.update_status_label.setText(summary)
+        self.update_progress_bar.setVisible(False)
+        self.check_update_button.setEnabled(True)
+        self.check_update_button.setVisible(True)
+        self.install_update_button.setVisible(True)
+        self.install_update_button.setEnabled(can_install)
+        self.cancel_update_button.setVisible(False)
+
+    def set_update_downloading(self, received: int, total: int | None) -> None:
+        self.check_update_button.setEnabled(False)
+        self.install_update_button.setVisible(False)
+        self.cancel_update_button.setVisible(True)
+        self.cancel_update_button.setEnabled(True)
+        self.update_progress_bar.setVisible(True)
+        if total and total > 0:
+            percent = max(0, min(100, round(received * 100 / total)))
+            self.update_progress_bar.setRange(0, 100)
+            self.update_progress_bar.setValue(percent)
+            received_mb = received / (1024 * 1024)
+            total_mb = total / (1024 * 1024)
+            self.update_status_label.setText(
+                f"正在下载主程序更新… {received_mb:.0f} / {total_mb:.0f} MB"
+            )
+        else:
+            self.update_progress_bar.setRange(0, 0)
+            received_mb = received / (1024 * 1024)
+            self.update_status_label.setText(f"正在下载主程序更新… {received_mb:.0f} MB")
+
+    def set_update_applying(self, message: str = "正在校验并准备重启更新…") -> None:
+        self.check_update_button.setEnabled(False)
+        self.install_update_button.setVisible(False)
+        self.cancel_update_button.setVisible(False)
+        self.update_progress_bar.setVisible(True)
+        self.update_progress_bar.setRange(0, 0)
+        self.update_status_label.setText(message)
+
+    def set_update_error(self, message: str, *, can_retry_install: bool = False) -> None:
+        self.update_status_label.setText(message)
+        self.update_progress_bar.setVisible(False)
+        self.check_update_button.setEnabled(True)
+        self.check_update_button.setVisible(True)
+        self.install_update_button.setVisible(can_retry_install)
+        self.install_update_button.setEnabled(can_retry_install)
+        self.cancel_update_button.setVisible(False)
 
     def show_status(self, message: str, *, trusted: bool = False) -> None:
         text = message if trusted else public_message(message, "设置操作失败，请重试")

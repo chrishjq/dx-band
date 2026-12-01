@@ -47,3 +47,25 @@ def test_run_exec_runs_script(tmp_path: Path, capsys) -> None:
 def test_maybe_handle_exec_dispatches_flag() -> None:
     code = maybe_handle_exec(["dx-band", EXEC_FLAG, "-c", "print(2+2)"])
     assert code == 0
+
+
+def test_run_exec_catches_exceptions_and_returns_nonzero(capsys) -> None:
+    code = run_exec(["-c", "assert False"])
+    assert code == 1
+    assert "AssertionError" in capsys.readouterr().err
+
+
+def test_run_exec_handles_system_exit(capsys) -> None:
+    assert run_exec(["-c", "raise SystemExit(0)"]) == 0
+    assert run_exec(["-c", "raise SystemExit(2)"]) == 2
+    assert run_exec(["-c", "raise SystemExit('boom')"]) == 1
+    assert "boom" in capsys.readouterr().err
+
+
+def test_packaging_specs_include_workers_main() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for target in ("windows", "macos"):
+        spec_text = (root / "packaging" / target / "dx_band.spec").read_text(
+            encoding="utf-8"
+        )
+        assert '"dxband.workers.__main__"' in spec_text

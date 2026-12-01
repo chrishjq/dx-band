@@ -70,6 +70,50 @@ QLabel#sidebarVersion {
     padding: 4px 0 0 0;
 }
 
+QPushButton#sidebarUpdateButton {
+    background-color: #191d24;
+    color: #b8c0cc;
+    border: 1px solid #2b313c;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#sidebarUpdateButton:hover {
+    background-color: #212732;
+    color: #ffffff;
+    border-color: #3a4352;
+}
+
+QPushButton#sidebarUpdateButton[hasUpdate="true"] {
+    background-color: #172841;
+    color: #8cc0ff;
+    border: 1px solid #2e64ad;
+}
+
+QPushButton#sidebarUpdateButton[hasUpdate="true"]:hover {
+    background-color: #1d3557;
+    color: #ffffff;
+    border-color: #4683d6;
+}
+
+QProgressBar#settingsUpdateProgress {
+    background-color: #14161a;
+    border: 1px solid #30333a;
+    border-radius: 5px;
+    color: #d7dbe2;
+    font-size: 11px;
+    text-align: center;
+    min-height: 16px;
+    max-height: 16px;
+}
+
+QProgressBar#settingsUpdateProgress::chunk {
+    background-color: #2e64ad;
+    border-radius: 4px;
+}
+
 QLabel#songTitle {
     color: #ffffff;
     font-size: 22px;

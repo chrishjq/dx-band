@@ -188,6 +188,10 @@ class PlaybackController(QObject):
     def current_song_id(self) -> str | None:
         return self._package.config.song_id if self._package is not None else None
 
+    @property
+    def is_playing(self) -> bool:
+        return self._engine is not None and self._engine.state() == PlaybackState.PLAYING
+
     def load_package(self, value: object, auto_play: bool = False) -> None:
         if not isinstance(value, SongPackage):
             self._show_error("加载的歌曲包数据无效")

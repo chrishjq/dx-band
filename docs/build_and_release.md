@@ -1,0 +1,195 @@
+# DX Band 编译与发布说明
+
+本文档说明如何编译、打包 **DX Band（大象乐队工作站）** 的 macOS 与 Windows 发行版，以及如何发布应用内「更新系统」使用的轻量主程序更新包。
+
+---
+
+## 1. 两种构建产物说明
+
+DX Band 采用「首次完整安装 + 后续主程序轻量更新」的分发模式：
+
+| 产物类型 | 是否包含模型权重与 FFmpeg | 体积参考 | 适用场景 |
+| --- | --- | --- | --- |
+| **完整安装包（Full）** | 包含（`build/bundled-resources`） | 约 8.3 GB | 新用户首次离线安装；首次启动自动将模型释放到用户持久化目录 |
+| **主程序更新包（App-only）** | **不包含** | macOS ~800 MB / Windows ~660 MB | 老用户通过软件内「更新系统」一键升级主程序，不重复下载模型 |
+
+> 平时发版本只需构建并上传 **主程序更新包（App-only）** 即可；仅当模型有变更或需要更新新用户首装包时，才需要重新打包完整安装包。
+
+---
+
+## 2. 基础环境要求
+
+- **Python**：`3.11` 或 `3.12`（`pyproject.toml` 要求 `>=3.11,<3.13`）
+- **包管理工具**：[uv](https://docs.astral.sh/uv/getting-started/installation/)
+- **目标平台**：
+  - macOS：Apple Silicon（`macos-arm64`）
+  - Windows：64 位 Windows（`windows-x64`）
+- **磁盘空间**：
+  - 仅打主程序更新包：建议预留 **10 GB** 以上
+  - 打含模型的完整包：建议预留 **25 GB** 以上（`build/bundled-resources` 约 8.7 GB + PyInstaller 中间产物 + 最终压缩包）
+
+---
+
+## 3. 发布前修改版本号
+
+在仓库根目录的 `pyproject.toml` 中更新 `project.version`：
+
+```toml
+[project]
+version = "2026.12.2.1"
+```
+
+版本号必须严格遵循 `YYYY.M.D` 或 `YYYY.M.D.修订号` 格式（修订号从 `1` 开始，不能为 `0`），应用内更新器会按此规则比较版本高低。
+
+---
+
+## 4. 准备内置模型资源（仅打完整包时需要）
+
+如果只打主程序更新包（`--app-only` / `-AppOnly`），可**直接跳过本节**。
+
+准备 `build/bundled-resources/`（包含 FFmpeg 与全部 AI 模型权重）：
+
+```bash
+# macOS（准备模型 + macOS FFmpeg）
+uv run python scripts/prepare_bundled_resources.py --platform macos
+
+# Windows（如已在 macOS 准备好模型，仅刷新 Windows 版 FFmpeg 即可）
+uv run python scripts/prepare_bundled_resources.py --platform windows --ffmpeg-only
+
+# Windows（从零准备全部模型 + Windows FFmpeg）
+uv run python scripts/prepare_bundled_resources.py --platform windows
+```
+
+---
+
+## 5. macOS 编译与打包（Apple Silicon）
+
+在仓库根目录执行：
+
+### 5.1 构建主程序更新包（日常发布推荐）
+
+```bash
+./scripts/build_macos_release.sh --app-only --notes "本次更新说明"
+```
+
+构建产物位于 `dist/`：
+- `dist/DX Band.app`：不含模型的主程序包
+- `dist/DX-Band-<版本号>-macos-arm64-app.zip`：供「更新系统」下载的主程序更新包
+- `dist/latest.json`：自动生成的版本清单（含 `macos-arm64` 的 URL、文件大小与 SHA-256）
+
+### 5.2 构建首次完整安装包（含模型）
+
+```bash
+# 使用已准备好的 build/bundled-resources
+./scripts/build_macos_release.sh --full
+
+# 若尚未准备模型，可先自动准备再打包
+DX_BAND_PREPARE_MODELS=1 ./scripts/build_macos_release.sh --full
+```
+
+构建产物位于 `dist/`：
+- `dist/DX-Band-<版本号>-macos-arm64.dmg`：内含「双击安装 DX Band.command」，用户双击即可自动安装到 `/Applications` 并清除隔离属性。
+
+---
+
+## 6. Windows 编译与打包（x64）
+
+### 6.1 从 macOS 同步源码到 Windows 构建目录（可选）
+
+如果使用 NAS / 共享目录中转到 Windows 构建机：
+
+```bash
+./scripts/sync_to_nas_windows_build.sh /Volumes/ssd-2/song
+```
+
+在 Windows 上建议先将仓库复制到本地磁盘（如 `D:\dx-band-build`）再编译，速度更快且避免 SMB 文件锁问题。
+
+### 6.2 构建主程序更新包（日常发布推荐）
+
+在 Windows PowerShell 中进入仓库根目录执行：
+
+```powershell
+.\scripts\build_windows_release.ps1 -AppOnly -Notes "本次更新说明"
+```
+
+构建产物位于 `dist\` 与 `out\`：
+- `out\DX-Band-<版本号>-windows-x64-app.zip`：主程序更新包
+- `out\latest.json`：自动生成的版本清单（若 `out\latest.json` 已存在同版本的 `macos-arm64` 条目，会自动合并）
+
+### 6.3 构建首次完整安装包（含模型）
+
+```powershell
+# 使用已准备好的 build\bundled-resources（会自动刷新 Windows 版 FFmpeg）
+.\scripts\build_windows_release.ps1
+
+# 从零准备模型并打包
+$env:DX_BAND_PREPARE_MODELS = "1"
+.\scripts\build_windows_release.ps1
+```
+
+构建产物位于 `out\DX-Band-<版本号>-windows-x64.zip`，用户解压后双击 `DX Band.exe` 即可运行。
+
+---
+
+## 7. 合并 `latest.json` 与上传到更新服务器
+
+默认更新地址为：`http://106.55.161.238/dxband-updates/`。
+
+### 7.1 合并双平台 `latest.json`
+
+`scripts/generate_update_manifest.py` 会在 `version` 相同时自动合并 `platforms` 字段。若 macOS 与 Windows 在不同机器上分别打包，可在汇总机器上执行：
+
+```bash
+# 先写入 macOS 条目
+uv run python scripts/generate_update_manifest.py \
+  --manifest dist/latest.json \
+  --version 2026.12.2.1 \
+  --platform macos-arm64 \
+  --artifact dist/DX-Band-2026.12.2.1-macos-arm64-app.zip \
+  --notes "本次更新说明"
+
+# 再合并 Windows 条目到同一份 latest.json
+uv run python scripts/generate_update_manifest.py \
+  --manifest dist/latest.json \
+  --version 2026.12.2.1 \
+  --platform windows-x64 \
+  --artifact out/DX-Band-2026.12.2.1-windows-x64-app.zip
+```
+
+### 7.2 上传顺序与回滚建议
+
+1. **先上传更新包**：将 `DX-Band-<版本号>-macos-arm64-app.zip` 和 `DX-Band-<版本号>-windows-x64-app.zip` 上传至 `dxband-updates/` 目录。
+2. **最后上传 `latest.json`**：确认 zip 上传完成后再覆盖 `dxband-updates/latest.json`，避免用户拉到清单时更新包尚未就绪。
+3. **版本保留与回滚**：
+   - 服务器只需保留最新 1 个版本即可满足所有老版本一步直达升级；
+   - 建议额外保留 **上一个版本** 的 zip 包作为备份，若新版本出现严重问题，将 `latest.json` 改回指向上一版本即可立刻回滚，确认稳定后再删除旧包。
+
+---
+
+## 8. 常用环境变量参考
+
+| 环境变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `DX_BAND_INCLUDE_MODELS` | 是否将 `build/bundled-resources` 打进安装包（`1` 包含 / `0` 排除） | `1`（`--app-only` / `-AppOnly` 会自动设为 `0`） |
+| `DX_BAND_PREPARE_MODELS` | 构建前是否自动执行 `prepare_bundled_resources.py` | `0` |
+| `DX_BAND_UPDATE_BASE_URL` | 构建时写入 `latest.json` 的更新包下载根地址 | `http://106.55.161.238/dxband-updates` |
+| `DX_BAND_UPDATE_URL` | 客户端运行时的更新源地址覆盖（可用于指向测试环境） | `http://106.55.161.238/dxband-updates` |
+| `DX_BAND_ENABLE_UPDATE_CHECK` | 源码开发模式启动时强制开启自动检查更新（设为 `1`） | 未设置（默认仅正式打包版自动检查） |
+| `DX_BAND_MODEL_MIRROR` | 准备模型时的国内静态镜像地址 | `http://106.55.161.238/dxband-models` |
+
+---
+
+## 9. 构建前代码检查与测试
+
+发布前建议先运行代码规范、类型检查与自动化测试：
+
+```bash
+# 代码风格检查
+uv run --extra dev ruff check src tests scripts
+
+# 严格类型检查
+uv run --extra dev mypy
+
+# 单元测试与 UI 测试
+uv run --extra dev pytest
+```

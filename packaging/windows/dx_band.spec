@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -35,14 +36,25 @@ if BUILD_INFO.is_file():
     datas.append((str(BUILD_INFO), "dxband"))
 
 # Optional pack: build/bundled-resources/{manifest.json,app-data/,huggingface/}
+INCLUDE_MODELS = os.environ.get("DX_BAND_INCLUDE_MODELS", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
 BUNDLED_RESOURCES = ROOT / "build" / "bundled-resources"
-if BUNDLED_RESOURCES.is_dir() and (BUNDLED_RESOURCES / "manifest.json").is_file():
+if (
+    INCLUDE_MODELS
+    and BUNDLED_RESOURCES.is_dir()
+    and (BUNDLED_RESOURCES / "manifest.json").is_file()
+):
     datas.append((str(BUNDLED_RESOURCES), "bundled-resources"))
 
 binaries: list[tuple[str, str]] = []
 hiddenimports: list[str] = [
     "dxband.creation.fun_asr_infer",
     "dxband.workers",
+    "dxband.workers.__main__",
     "dxband.workers.separate_worker",
     "demucs",
     "demucs.separate",

@@ -24,6 +24,23 @@ def test_should_hide_creation_resources_when_seeded_and_complete(
     assert bundled_resources.should_show_creation_resources_settings() is False
 
 
+def test_should_hide_creation_resources_after_app_only_update_when_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bundled_resources, "is_frozen", lambda: True)
+    monkeypatch.setattr(bundled_resources, "bundled_resources_root", lambda: None)
+    monkeypatch.setattr(bundled_resources, "creation_resources_complete", lambda: True)
+    assert bundled_resources.should_show_creation_resources_settings() is False
+
+
+def test_should_show_creation_resources_when_incomplete_in_frozen_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bundled_resources, "is_frozen", lambda: True)
+    monkeypatch.setattr(bundled_resources, "creation_resources_complete", lambda: False)
+    assert bundled_resources.should_show_creation_resources_settings() is True
+
+
 def test_seed_copies_app_data_and_writes_marker(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
