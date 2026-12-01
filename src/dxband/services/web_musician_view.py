@@ -238,10 +238,6 @@ def _add_melody_to_rows(
         if position + 1 < len(grid_notes):
             next_step, _, following = grid_notes[position + 1]
             distance = next_step - step
-            same_lyric_line = (
-                note.lyric_line_id is not None
-                and note.lyric_line_id == following.lyric_line_id
-            )
             gap_ms = following.start_ms - note.end_ms
             if (
                 distance - duration == 1
@@ -249,10 +245,27 @@ def _add_melody_to_rows(
                 and note.source == following.source
                 and (
                     (-60 <= gap_ms <= 60)
-                    or (same_lyric_line and duration in (1, 2, 3) and -60 <= gap_ms <= 280)
+                    or (
+                        note.source == "vocals"
+                        and note.lyric_line_id is not None
+                        and duration in (1, 2, 3)
+                        and -60 <= gap_ms <= 280
+                    )
                 )
             ):
-                duration = distance  # Absorb rounding or brief intra-phrase breath rests.
+                duration = distance  # Absorb rounding or brief unvoiced-consonant/breath gaps.
+            elif (
+                note.source == "vocals"
+                and note.lyric_line_id is not None
+                and step not in triplet_steps
+                and step % 4 == 0
+                and duration in (2, 3)
+                and distance >= 6
+                and gap_ms >= 350
+            ):
+                # Phrase-ending vocal notes often decay early; complete the beat
+                # instead of notating an eighth/dotted-eighth followed by a beat-tail rest.
+                duration = 4
             duration = min(duration, distance)
         effective_durations[index] = duration
     occupied_notes = [
