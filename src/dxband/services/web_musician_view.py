@@ -662,7 +662,11 @@ def _apply_melody_bars(
                 "chord_key": chord_key,
                 "chord_modes": _labels_by_mode([chord.chord], chord_key),
             }
-            beat.setdefault("chord_units", []).append(unit)
+            units = beat.setdefault("chord_units", [])
+            if units and units[-1]["start_16th"] == chord.start_16th:
+                units[-1] = unit
+            else:
+                units.append(unit)
         for beat in score_beats:
             chord_units = beat.get("chord_units", [])
             beat["chord_modes"] = {

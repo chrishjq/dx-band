@@ -437,7 +437,31 @@ def _align_chords_to_strong_beats(
             updated[idx] = updated[idx].model_copy(
                 update={"start_16th": new_step, "at_ms": target_bar_ms}
             )
-    return sorted(updated, key=lambda item: (item.at_ms, item.start_16th or 0))
+    # Deduplicate chords that collapsed onto the same score step while preserving
+    # original transition order (keep the later/newer chord transition).
+    indexed = sorted(
+        enumerate(updated),
+        key=lambda pair: (pair[1].start_16th if pair[1].start_16th is not None else -1, pair[0]),
+    )
+    deduped: list[MelodyChord] = []
+    for _, chord in indexed:
+        if (
+            deduped
+            and chord.start_16th is not None
+            and deduped[-1].start_16th == chord.start_16th
+            and chord.chord != "N"
+            and deduped[-1].chord != "N"
+        ):
+            deduped[-1] = chord
+        else:
+            deduped.append(chord)
+    # Ensure at_ms stays monotonically non-decreasing for MelodyDocument validation.
+    normalized: list[MelodyChord] = []
+    for chord in deduped:
+        if normalized and chord.at_ms < normalized[-1].at_ms:
+            chord = chord.model_copy(update={"at_ms": normalized[-1].at_ms})
+        normalized.append(chord)
+    return normalized
 
 
 def beat_led_melody(
