@@ -94,14 +94,18 @@ def process_song_dir(song_dir: Path, *, apply: bool, backup_root: Path | None) -
         if lyrics_path.exists()
         else None
     )
+    target_meter = (
+        config.musical.beats_per_bar if config.musical.beats_per_bar in (3, 4) else None
+    )
     after = refine_existing_melody(
         before,
         config.duration_ms,
         lyrics=lyrics,
         original_key=config.musical.original_key,
+        meter=target_meter,
     )
     # Also report glitch and consensus counts on the beat-led intermediate for visibility
-    mid_doc = refine_existing_melody(before, config.duration_ms)
+    mid_doc = refine_existing_melody(before, config.duration_ms, meter=target_meter)
     _, dropped_glitches = filter_vocal_glitches(mid_doc, config.musical.original_key)
     _, consensus_fixes = apply_repeated_phrase_pitch_consensus(
         mid_doc, lyrics, config.musical.original_key
@@ -154,21 +158,56 @@ def process_song_dir(song_dir: Path, *, apply: bool, backup_root: Path | None) -
         print("  -> APPLIED (backup saved)")
 
 
+def _expand_targets(paths: list[Path]) -> list[Path]:
+    targets: list[Path] = []
+    for path in paths:
+        if (path / "song.json").exists():
+            targets.append(path)
+        elif path.is_dir():
+            for child in sorted(path.iterdir()):
+                if child.is_dir() and not child.name.startswith(".") and (child / "song.json").exists():
+                    targets.append(child)
+    return targets
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("paths", nargs="+", type=Path, help="Song package directories")
+    parser.add_argument(
+        "paths",
+        nargs="+",
+        type=Path,
+        help="Song package directories or library root directories",
+    )
     parser.add_argument(
         "--apply",
         action="store_true",
         help="Write refined melody.json and song.json (default is dry-run)",
     )
     args = parser.parse_args()
+    targets = _expand_targets(args.paths)
+    if not targets:
+        print("No song packages found.")
+        return
     backup_root: Path | None = None
     if args.apply:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup_root = args.paths[0].parent / f".refine-backups-{stamp}"
-    for path in args.paths:
-        process_song_dir(path, apply=args.apply, backup_root=backup_root)
+        backup_root = targets[0].parent / f".refine-backups-{stamp}"
+    succeeded = 0
+    skipped = 0
+    for path in targets:
+        try:
+            if not (path / "melody.json").exists():
+                print(f"SKIP {path.name}: no melody.json")
+                skipped += 1
+                continue
+            process_song_dir(path, apply=args.apply, backup_root=backup_root)
+            succeeded += 1
+        except Exception as exc:
+            print(f"ERROR {path.name}: {exc}")
+            skipped += 1
+    print(f"\nDone: {succeeded} processed, {skipped} skipped.")
+    if backup_root is not None and backup_root.exists():
+        print(f"Backup directory: {backup_root}")
 
 
 if __name__ == "__main__":

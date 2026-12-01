@@ -805,6 +805,7 @@ def refine_existing_melody(
     *,
     lyrics: LyricsDocument | None = None,
     original_key: str = "",
+    meter: int | None = None,
 ) -> MelodyDocument:
     """Refine an already-saved MelodyDocument without re-running audio models.
 
@@ -836,7 +837,7 @@ def refine_existing_melody(
         beats_ms=tuple(clean_beats),
         downbeats_ms=tuple(clean_downbeats),
     )
-    refined = beat_led_melody(document, rhythm, duration_ms, meter=4)
+    refined = beat_led_melody(document, rhythm, duration_ms, meter=meter)
     refined, _ = filter_vocal_glitches(refined, original_key)
     refined, _ = apply_repeated_phrase_pitch_consensus(refined, lyrics, original_key)
     return refined
