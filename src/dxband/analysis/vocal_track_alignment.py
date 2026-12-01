@@ -9,7 +9,8 @@ from itertools import pairwise
 from statistics import median
 from typing import Any
 
-from dxband.models.melody import MelodyNote
+from dxband.models.chord import ChordSegment, ChordTimeline
+from dxband.models.melody import MelodyChord, MelodyNote
 
 
 def notes_from_events(events: dict[str, Any], duration_ms: int) -> list[MelodyNote]:
@@ -153,29 +154,7 @@ def align_other_to_vocals(
         ratio = (target_end - target_start) / length if length else 0
         if length > 450 and target_end - target_start > 300 and .7 <= ratio <= 1.4:
             gaps.append((raw_start, raw_end, target_start, ratio))
-    anchors = []
-    for start, end in pairwise(bar_boundaries):
-        sources = [note for note in orange if start <= note.start_ms < end]
-        targets = [note for note in aligned if start <= note.start_ms < end]
-        pairs = [(left, right) for left in sources for right in targets
-                 if left.midi == right.midi and abs(left.start_ms - right.start_ms) <= 900]
-        offsets = [right.start_ms - left.start_ms for left, right in pairs]
-        if len(sources) >= 2 and len(targets) >= 2 and offsets:
-            center = median(offsets)
-            inliers = [item for item in offsets if abs(item - center) <= 220]
-            if len(inliers) >= 2 and abs(median(inliers)) <= 750:
-                anchors.append(((start + end) / 2, median(inliers)))
-
-    def local_shift(time: int) -> int:
-        if not anchors:
-            return 0
-        before = [item for item in anchors if item[0] <= time]
-        after = [item for item in anchors if item[0] > time]
-        if before and after:
-            left, right = before[-1], after[0]
-            fraction = (time - left[0]) / (right[0] - left[0])
-            return round(left[1] + fraction * (right[1] - left[1]))
-        return round((before[-1] if before else after[0])[1])
+    anchors = _local_vocal_anchors(orange, aligned, bar_boundaries)
 
     result = []
     for note in original_other:
@@ -185,8 +164,99 @@ def align_other_to_vocals(
             start = round(target_start + (note.start_ms - source_start) * ratio)
             end = round(target_start + (note.end_ms - source_start) * ratio)
         else:
-            offset = local_shift(note.start_ms)
+            offset = _interpolate_shift(anchors, note.start_ms)
             start, end = note.start_ms + offset, note.end_ms + offset
         result.append(note.model_copy(update={"start_ms": max(0, start),
                                        "end_ms": max(max(0, start) + 1, end)}))
     return result
+
+
+def _local_vocal_anchors(
+    original_vocals: list[MelodyNote],
+    aligned_vocals: list[MelodyNote],
+    bar_boundaries: list[int],
+) -> list[tuple[float, float]]:
+    anchors: list[tuple[float, float]] = []
+    for start, end in pairwise(bar_boundaries):
+        sources = [note for note in original_vocals if start <= note.start_ms < end]
+        targets = [note for note in aligned_vocals if start <= note.start_ms < end]
+        pairs = [
+            (left, right)
+            for left in sources
+            for right in targets
+            if left.midi == right.midi and abs(left.start_ms - right.start_ms) <= 900
+        ]
+        offsets = [right.start_ms - left.start_ms for left, right in pairs]
+        if len(sources) >= 2 and len(targets) >= 2 and offsets:
+            center = median(offsets)
+            inliers = [item for item in offsets if abs(item - center) <= 220]
+            if len(inliers) >= 2 and abs(median(inliers)) <= 750:
+                anchors.append(((start + end) / 2, median(inliers)))
+    return anchors
+
+
+def _interpolate_shift(anchors: list[tuple[float, float]], time: int) -> int:
+    if not anchors:
+        return 0
+    before = [item for item in anchors if item[0] <= time]
+    after = [item for item in anchors if item[0] > time]
+    if before and after:
+        left, right = before[-1], after[0]
+        fraction = (time - left[0]) / (right[0] - left[0])
+        return round(left[1] + fraction * (right[1] - left[1]))
+    return round((before[-1] if before else after[0])[1])
+
+
+def align_chords_to_vocals(
+    original_vocals: list[MelodyNote],
+    chords: list[MelodyChord],
+    solo_aligned: list[MelodyNote],
+    bar_boundaries: list[int],
+    duration_ms: int,
+) -> list[MelodyChord]:
+    """Keep score chords synchronized with locally realigned vocals."""
+    if not chords:
+        return []
+    anchors = _local_vocal_anchors(
+        sorted(original_vocals, key=lambda note: note.start_ms),
+        sorted(solo_aligned, key=lambda note: note.start_ms),
+        bar_boundaries,
+    )
+    if not anchors:
+        return chords
+    shifted: list[MelodyChord] = []
+    for chord in chords:
+        offset = _interpolate_shift(anchors, chord.at_ms)
+        at_ms = max(0, min(duration_ms - 1, chord.at_ms + offset))
+        shifted.append(chord.model_copy(update={"at_ms": at_ms}))
+    return sorted(shifted, key=lambda item: item.at_ms)
+
+
+def align_chord_timeline_to_vocals(
+    original_vocals: list[MelodyNote],
+    timeline: ChordTimeline,
+    solo_aligned: list[MelodyNote],
+    bar_boundaries: list[int],
+    duration_ms: int,
+) -> ChordTimeline:
+    """Apply the same local vocal time shift to package chord segments."""
+    if not timeline.segments:
+        return timeline
+    anchors = _local_vocal_anchors(
+        sorted(original_vocals, key=lambda note: note.start_ms),
+        sorted(solo_aligned, key=lambda note: note.start_ms),
+        bar_boundaries,
+    )
+    if not anchors:
+        return timeline
+    segments: list[ChordSegment] = []
+    for segment in timeline.segments:
+        start = max(0, min(duration_ms - 1, segment.start_ms + _interpolate_shift(anchors, segment.start_ms)))
+        end = max(start + 1, min(duration_ms, segment.end_ms + _interpolate_shift(anchors, segment.end_ms)))
+        if segments and start < segments[-1].end_ms:
+            prev = segments[-1]
+            if start <= prev.start_ms:
+                continue
+            segments[-1] = prev.model_copy(update={"end_ms": start})
+        segments.append(segment.model_copy(update={"start_ms": start, "end_ms": end}))
+    return timeline.model_copy(update={"segments": segments})

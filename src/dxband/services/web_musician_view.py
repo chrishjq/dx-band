@@ -64,12 +64,43 @@ def _melody_bpm(package: SongPackage) -> int | None:
     return package.config.musical.bpm
 
 
+_MUSICAL_MAJOR_NAMES = ("C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+_MUSICAL_MINOR_NAMES = ("Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm")
+_JIANPU_KEY_NAMES = ("C", "bD", "D", "bE", "E", "F", "#F", "G", "bA", "A", "bB", "B")
+
+
 def _c_to_original_key_transpose(original_key: str) -> int | None:
     return transpose_for_display_key(original_key, "C")
 
 
+def _octave_shift_for_vocals(package: SongPackage, base_tonic_midi: int) -> int:
+    """Choose the octave of the reference tonic that minimizes octave dots on vocals."""
+    document = package.melody
+    if document is None:
+        return 0
+    vocal_midis = [note.midi for note in document.notes if note.source == "vocals"]
+    if len(vocal_midis) < 8:
+        return 0
+
+    def total_dots(tonic: int) -> int:
+        return sum(abs((midi - tonic) // 12) for midi in vocal_midis)
+
+    base_dots = total_dots(base_tonic_midi)
+    if base_dots == 0:
+        return 0
+    best_shift = 0
+    best_dots = base_dots
+    for shift in (12, -12):
+        dots = total_dots(base_tonic_midi + shift)
+        if dots < best_dots and dots <= base_dots * 0.85:
+            best_dots = dots
+            best_shift = shift
+    return best_shift
+
+
 def _numbered_tonic_midi(package: SongPackage, tonic_midi: int) -> int:
-    return tonic_midi + (degree_reference_offset(package.config.musical.original_key) or 0)
+    base = tonic_midi + (degree_reference_offset(package.config.musical.original_key) or 0)
+    return base + _octave_shift_for_vocals(package, base)
 
 
 def _numbered_pitch_name(package: SongPackage, tonic_midi: int) -> str:
@@ -80,7 +111,16 @@ def _numbered_pitch_name(package: SongPackage, tonic_midi: int) -> str:
     return names[tonic_midi % 12]
 
 
-def _melody_tonic_at(package: SongPackage, at_ms: int, step: int | None) -> int:
+def _key_for_raw_tonic(package: SongPackage, raw_tonic_midi: int) -> str:
+    """Return a canonical key label (preserving minor/major quality) for a raw tonic MIDI."""
+    original_key = package.config.musical.original_key.strip()
+    is_minor = bool(re.search(r"(?:m|min)$", original_key))
+    if is_minor:
+        return _MUSICAL_MINOR_NAMES[raw_tonic_midi % 12]
+    return _MUSICAL_MAJOR_NAMES[raw_tonic_midi % 12]
+
+
+def _raw_tonic_at(package: SongPackage, at_ms: int, step: int | None) -> int:
     document = package.melody
     assert document is not None
     tonic = document.tonic_midi
@@ -91,7 +131,37 @@ def _melody_tonic_at(package: SongPackage, at_ms: int, step: int | None) -> int:
         elif change.at_ms > at_ms:
             break
         tonic = change.tonic_midi
-    return _numbered_tonic_midi(package, tonic)
+    return tonic
+
+
+def _key_at(package: SongPackage, at_ms: int, step: int | None) -> str:
+    document = package.melody
+    if document is None or not document.key_changes:
+        return package.config.musical.original_key
+    raw_tonic = _raw_tonic_at(package, at_ms, step)
+    if raw_tonic == document.tonic_midi:
+        return package.config.musical.original_key
+    return _key_for_raw_tonic(package, raw_tonic)
+
+
+def _key_change_badge(package: SongPackage, prev_raw_tonic: int, next_raw_tonic: int) -> str:
+    """Format a reference-score style key-change badge, e.g. '转bB调 #1'."""
+    offset = degree_reference_offset(package.config.musical.original_key) or 0
+    target_major_name = _JIANPU_KEY_NAMES[(next_raw_tonic + offset) % 12]
+    diff = (next_raw_tonic - prev_raw_tonic) % 12
+    if diff > 6:
+        diff -= 12
+    if diff > 0:
+        shift_label = f" #{diff}"
+    elif diff < 0:
+        shift_label = f" b{-diff}"
+    else:
+        shift_label = ""
+    return f"转{target_major_name}调{shift_label}"
+
+
+def _melody_tonic_at(package: SongPackage, at_ms: int, step: int | None) -> int:
+    return _numbered_tonic_midi(package, _raw_tonic_at(package, at_ms, step))
 
 
 def _melody_key_fields(package: SongPackage, at_ms: int, step: int | None) -> dict[str, int]:
@@ -122,12 +192,36 @@ def _add_melody_to_rows(
     score_times_by_step = {step: beat_times[index] for step, index in scored_beats}
     for beat in beats:
         beat["melody_notes"] = []
-    # This is a single lead line. A new attack ends the preceding note even
-    # when the transcription model gives its sustain a later release.
+    # This is a single lead line. When multiple transcribed notes share the
+    # same sixteenth-note slot, keep the strongest lead candidate (linked lyric
+    # > vocal > longer duration) before clamping sustain to the next attack.
+    best_by_step: dict[int, tuple[int, Any]] = {}
+    for index, note in enumerate(document.notes):
+        if note.start_16th is None or note.duration_16ths is None:
+            continue
+        existing = best_by_step.get(note.start_16th)
+        if existing is None:
+            best_by_step[note.start_16th] = (index, note)
+            continue
+        _, prev = existing
+        note_priority = (
+            note.lyric_line_id is not None,
+            note.source == "vocals",
+            note.duration_16ths,
+            note.end_ms - note.start_ms,
+        )
+        prev_priority = (
+            prev.lyric_line_id is not None,
+            prev.source == "vocals",
+            prev.duration_16ths,
+            prev.end_ms - prev.start_ms,
+        )
+        if note_priority >= prev_priority:
+            best_by_step[note.start_16th] = (index, note)
+    deduped_indices = {index for index, _ in best_by_step.values()}
     grid_notes = sorted(
-        (note.start_16th, index, note)
-        for index, note in enumerate(document.notes)
-        if note.start_16th is not None and note.duration_16ths is not None
+        (step, index, note)
+        for step, (index, note) in best_by_step.items()
     )
     triplet_steps = {
         bar.start_16th + 4 * beat + slot
@@ -136,6 +230,9 @@ def _add_melody_to_rows(
         for slot in (0, 1, 3)
     }
     effective_durations: dict[int, int] = {}
+    for index, note in enumerate(document.notes):
+        if note.start_16th is not None and note.duration_16ths is not None and index not in deduped_indices:
+            effective_durations[index] = 0
     for position, (step, index, note) in enumerate(grid_notes):
         duration = cast(int, note.duration_16ths)
         if position + 1 < len(grid_notes):
@@ -427,11 +524,30 @@ def _apply_melody_bars(
             vocal_steps.setdefault(source, cast(int, grid_vocals[match].start_16th))
             note_cursor = match + 1
     score_rows: list[dict[str, Any]] = []
-    key_change_by_step = {
-        change.start_16th: change
-        for change in document.key_changes
-        if change.start_16th is not None
-    }
+    key_change_by_bar: dict[int, tuple[int, Any]] = {}
+    prev_raw_tonic = document.tonic_midi
+    for change in document.key_changes:
+        if change.tonic_midi == prev_raw_tonic:
+            continue
+        target_bar: int | None = None
+        for idx, bar in enumerate(document.bars):
+            if (
+                change.start_16th is not None
+                and bar.start_16th is not None
+                and bar.end_16th is not None
+                and bar.start_16th <= change.start_16th < bar.end_16th
+            ):
+                if bar.end_16th - change.start_16th <= 4 and idx + 1 < len(document.bars):
+                    target_bar = idx + 1
+                else:
+                    target_bar = idx
+                break
+            if bar.start_ms <= change.at_ms < bar.end_ms:
+                target_bar = idx
+                break
+        if target_bar is not None:
+            key_change_by_bar[target_bar] = (prev_raw_tonic, change)
+        prev_raw_tonic = change.tonic_midi
     usual_beats = package.config.musical.beats_per_bar or 4
     previous_meter = f"{usual_beats}/4"
     for bar_index, bar in enumerate(document.bars):
@@ -492,11 +608,15 @@ def _apply_melody_bars(
                     ),
                 }
             )
-        change = key_change_by_step.get(bar.start_16th) if bar.start_16th is not None else None
-        if change is not None:
+        bar_key_change = key_change_by_bar.get(bar_index)
+        if bar_key_change is not None and score_beats:
+            from_tonic, change = bar_key_change
             tonic_midi = _numbered_tonic_midi(package, change.tonic_midi)
             score_beats[0]["melody_key_change"] = (
                 f"1={_numbered_pitch_name(package, tonic_midi)}"
+            )
+            score_beats[0]["melody_key_change_label"] = _key_change_badge(
+                package, from_tonic, change.tonic_midi
             )
         score_rows.append(
             {
@@ -505,6 +625,7 @@ def _apply_melody_bars(
                 "end_ms": bar.end_ms,
                 "section": section,
                 "meter": meter,
+                **({"key_change": True} if bar_key_change is not None else {}),
                 **({"meter_uncertain": True} if meter and bar.review == "needs_review"
                    and score_span is not None and score_span < usual_beats * 4 else {}),
                 "beats": score_beats,
@@ -526,10 +647,12 @@ def _apply_melody_bars(
             if not 0 <= target < len(score_beats):
                 continue
             beat = score_beats[target]
+            chord_key = _key_at(package, chord.at_ms, chord.start_16th)
             unit = {
                 "start_16th": chord.start_16th,
                 "chord": chord.chord,
-                "chord_modes": _labels_by_mode([chord.chord], package.config.musical.original_key),
+                "chord_key": chord_key,
+                "chord_modes": _labels_by_mode([chord.chord], chord_key),
             }
             beat.setdefault("chord_units", []).append(unit)
         for beat in score_beats:
@@ -538,11 +661,11 @@ def _apply_melody_bars(
                 mode: [unit["chord_modes"][mode][0] for unit in chord_units]
                 for mode in CHORD_DISPLAY_MODES
             }
-            beat["chords"] = _selected_labels(
-                [unit["chord"] for unit in chord_units],
-                package.config.musical.original_key,
-                chord_mode,
-            )
+            beat["chords"] = [
+                chord_for_mode(unit["chord"], unit["chord_key"], chord_mode)
+                for unit in chord_units
+                if unit["chord"] != "N"
+            ]
     else:
         chord_cells: list[list[str]] = [[] for _ in score_beats]
         all_chord_segments = package.chords.segments if package.chords is not None else []
@@ -591,10 +714,9 @@ def _apply_melody_bars(
                 for model_chord in display_model_chords:
                     if beat_start - 120 <= model_chord.at_ms < beat_end - 120:
                         chord_cells[index].append(model_chord.chord)
-            labels = _labels_by_mode(chord_cells[index], package.config.musical.original_key)
-            beat["chords"] = _selected_labels(
-                chord_cells[index], package.config.musical.original_key, chord_mode
-            )
+            beat_key = _key_at(package, int(beat["at_ms"]), beat.get("start_16th"))
+            labels = _labels_by_mode(chord_cells[index], beat_key)
+            beat["chords"] = _selected_labels(chord_cells[index], beat_key, chord_mode)
             beat["chord_modes"] = labels
     lyric_items: list[list[tuple[int, int, str, int | None, int]]] = [[] for _ in score_beats]
     placed_sources: set[tuple[str, int]] = set()

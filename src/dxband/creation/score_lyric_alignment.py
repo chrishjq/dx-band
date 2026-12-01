@@ -165,7 +165,9 @@ def _partially_link_acoustic_onsets(
         if lyrics.language.lower() in {"zh", "yue"}
         else beat_ms * 0.4
     )
-    for unit_index, (_line, _character_index, word) in enumerate(units, 1):
+    for unit_index, (line, _character_index, word) in enumerate(units, 1):
+        line_min_ms = line.start_ms - 250
+        line_max_ms = line.end_ms + 250
         for note_index, original_index in enumerate(vocal_indices, 1):
             note = melody.notes[original_index]
             skip_note = costs[unit_index, note_index - 1] + 0.4
@@ -173,7 +175,10 @@ def _partially_link_acoustic_onsets(
             best = min(skip_note, skip_word)
             decision = 1 if skip_note <= skip_word else 2
             distance = abs(note.start_ms - word.start_ms) / beat_ms
-            if abs(note.start_ms - word.start_ms) <= maximum_distance_ms:
+            if (
+                line_min_ms <= note.start_ms <= line_max_ms
+                and abs(note.start_ms - word.start_ms) <= maximum_distance_ms
+            ):
                 match = costs[unit_index - 1, note_index - 1] + distance
                 if match < best:
                     best = match

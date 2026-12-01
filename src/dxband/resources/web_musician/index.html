@@ -186,7 +186,16 @@
       border: 1px solid rgba(255, 209, 102, .5); border-radius: 8px;
       background: rgba(255, 209, 102, .07); line-height: 1.1;
     }
-    .melody-key-change { color: #c2c8d0; font-size: .6em; white-space: nowrap; }
+    .melody-key-change {
+      display: inline-block; color: #fff; background: #d92626;
+      font-size: .66em; font-weight: 700; line-height: 1.25;
+      padding: 1px 6px; border-radius: 4px; margin-right: 4px;
+      white-space: nowrap; vertical-align: middle;
+    }
+    .bar-measure.key-change {
+      border-left: 3px double #ff4d4f;
+      padding-left: 4px;
+    }
     .chord-sup {
       display: inline-block; position: relative; top: -.35em;
       font-size: .67em; line-height: 1;
@@ -1162,7 +1171,7 @@
         song.rows.forEach((source) => {
           if (source.layout !== 'bars') { flushBars(); rows.push(source); return; }
           if (source.score_bar) {
-            bars.push({start_ms: source.start_ms, end_ms: source.end_ms, section: source.section, beats: source.beats, score: true, meter: source.meter, meter_uncertain: source.meter_uncertain});
+            bars.push({start_ms: source.start_ms, end_ms: source.end_ms, section: source.section, beats: source.beats, score: true, meter: source.meter, meter_uncertain: source.meter_uncertain, key_change: source.key_change});
             if (bars.length === barsPerRow) flushBars();
             return;
           }
@@ -1328,9 +1337,9 @@
               if (beat.chord_units?.length) { chords.classList.add('positioned-chords'); renderPositionedChords(chords, beat.chord_units); }
               else renderChordLabels(chords, chordLabels(beat), ' · ');
               const chordTarget = {node: chords, item: beat, separator: ' · ', labels: chordLabels(beat), keyChange: null};
-              if (beat.melody_key_change) {
+              if (beat.melody_key_change || beat.melody_key_change_label) {
                 const change = document.createElement('span'); change.className = 'melody-key-change';
-                change.textContent = beat.melody_key_change; chords.prepend(change);
+                change.textContent = beat.melody_key_change_label || beat.melody_key_change; chords.prepend(change);
                 chordTarget.keyChange = change;
               }
               if (Object.values(beat.chord_modes || {}).some((labels) => labels.length)
@@ -1354,7 +1363,7 @@
             let beatIndex = 0;
             data.bars.forEach((bar) => {
               const measure = document.createElement('div');
-              measure.className = 'bar-measure';
+              measure.className = `bar-measure${bar.key_change ? ' key-change' : ''}`;
               measure.style.setProperty('--bar-beats', String(Math.max(1, bar.beats.length)));
               if (bar.meter) {
                 measure.dataset.meter = bar.meter_uncertain ? `${bar.meter}?` : bar.meter;

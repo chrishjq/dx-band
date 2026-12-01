@@ -1015,3 +1015,138 @@ def test_new_lead_attack_truncates_an_overlapping_model_sustain(
     assert beats[1]["melody_notes"][0]["duration_16ths"] == 2
     assert beats[1]["melody_notes"][1]["start_16th"] == 6
     assert beats[1]["melody_events"][-1]["kind"] == "note"
+
+
+def test_key_change_keeps_degree_chords_and_emits_reference_badge(
+    package_factory: object,
+) -> None:
+    assert callable(package_factory)
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    musical = package.config.musical.model_copy(update={"original_key": "F#m"})
+    bars = [
+        MelodyBar(
+            start_ms=index * 4000,
+            end_ms=(index + 1) * 4000,
+            beat_times_ms=[index * 4000 + b * 1000 for b in range(4)],
+            start_16th=index * 16,
+            end_16th=(index + 1) * 16,
+        )
+        for index in range(3)
+    ]
+    melody = MelodyDocument(
+        tonic_midi=66,  # F#m -> 1=A
+        coverage_end_ms=12000,
+        bars=bars,
+        key_changes=[MelodyKeyChange(at_ms=4500, start_16th=18, tonic_midi=67)],  # Gm -> 1=Bb
+        chords=[
+            MelodyChord(at_ms=0, start_16th=0, chord="F#:min"),
+            MelodyChord(at_ms=5000, start_16th=20, chord="D:7"),
+            MelodyChord(at_ms=8000, start_16th=32, chord="G:min"),
+            MelodyChord(at_ms=10000, start_16th=40, chord="Eb:maj7"),
+        ],
+        notes=[
+            MelodyNote(start_ms=0, end_ms=1000, midi=66, source="vocals", start_16th=0, duration_16ths=4),
+            MelodyNote(start_ms=8000, end_ms=9000, midi=67, source="vocals", start_16th=32, duration_16ths=4),
+        ],
+    )
+    package = replace(
+        package,
+        config=package.config.model_copy(update={"musical": musical}),
+        melody=melody,
+    )
+
+    rows = build_web_musician_song(package, "degree")["rows"]
+
+    assert rows[0]["beats"][0]["chords"] == ["6m"]
+    assert rows[1]["key_change"] is True
+    assert rows[1]["beats"][0]["melody_key_change_label"] == "转bB调 #1"
+    assert rows[1]["beats"][1]["chords"] == ["37"]
+    assert rows[2]["beats"][0]["chords"] == ["6m"]
+    assert rows[2]["beats"][2]["chords"] == ["4maj7"]
+    assert rows[2]["beats"][0]["chord_modes"]["chord"] == ["Gm"]
+
+
+def test_vocal_octave_normalization_reduces_excessive_high_dots(
+    package_factory: object,
+) -> None:
+    assert callable(package_factory)
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    musical = package.config.musical.model_copy(update={"original_key": "Eb"})
+    bars = [
+        MelodyBar(
+            start_ms=0,
+            end_ms=4000,
+            beat_times_ms=[0, 1000, 2000, 3000],
+            start_16th=0,
+            end_16th=16,
+        )
+    ]
+    # 10 vocal notes centered around Eb5 (75) while tonic_midi is Eb4 (63)
+    notes = [
+        MelodyNote(
+            start_ms=i * 300,
+            end_ms=i * 300 + 250,
+            midi=75 + (i % 5),
+            source="vocals",
+            start_16th=i,
+            duration_16ths=1,
+        )
+        for i in range(10)
+    ]
+    melody = MelodyDocument(tonic_midi=63, coverage_end_ms=4000, bars=bars, notes=notes)
+    package = replace(
+        package,
+        config=package.config.model_copy(update={"musical": musical}),
+        melody=melody,
+    )
+
+    payload = build_web_musician_song(package, "degree")
+
+    assert payload["melody_tonic_midi"] == 75
+
+
+def test_monophonic_deduplication_prefers_lyric_linked_vocal_note(
+    package_factory: object,
+) -> None:
+    assert callable(package_factory)
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    bars = [
+        MelodyBar(
+            start_ms=0,
+            end_ms=4000,
+            beat_times_ms=[0, 1000, 2000, 3000],
+            start_16th=0,
+            end_16th=16,
+        )
+    ]
+    melody = MelodyDocument(
+        tonic_midi=60,
+        coverage_end_ms=4000,
+        bars=bars,
+        notes=[
+            MelodyNote(
+                start_ms=0,
+                end_ms=500,
+                midi=64,
+                source="vocals",
+                start_16th=0,
+                duration_16ths=2,
+                lyric_line_id="line-1",
+                lyric_character_index=0,
+            ),
+            MelodyNote(
+                start_ms=0,
+                end_ms=1000,
+                midi=72,
+                source="other",
+                start_16th=0,
+                duration_16ths=4,
+            ),
+        ],
+    )
+    package = replace(package, melody=melody)
+
+    beats = build_web_musician_song(package, "degree")["rows"][0]["beats"]
+
+    assert len(beats[0]["melody_notes"]) == 1
+    assert beats[0]["melody_notes"][0]["midi"] == 64
