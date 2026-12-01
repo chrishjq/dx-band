@@ -11,7 +11,9 @@ inferred from the surrounding pulse, never turned into a short bar by itself.
 from __future__ import annotations
 
 import json
+import re
 from bisect import bisect_right
+from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
@@ -31,7 +33,11 @@ from dxband.analysis.vocal_track_alignment import (
     align_vocals_to_asr,
     notes_from_events,
 )
-from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyNote
+from dxband.models.lyric import LyricsDocument
+from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyKeyChange, MelodyNote
+
+_MAJOR_DIATONIC = frozenset({0, 2, 4, 5, 7, 9, 11})
+_MINOR_DIATONIC = frozenset({0, 2, 3, 5, 7, 8, 10, 11})  # includes harmonic leading tone
 
 
 def _pulse_grid(raw: tuple[int, ...], period: float) -> list[int]:
@@ -642,12 +648,146 @@ def read_beat_led_analysis(
                    beat_times_ms=beats, downbeat_times_ms=downbeats, beats_per_bar=meter)
 
 
-def refine_existing_melody(document: MelodyDocument, duration_ms: int) -> MelodyDocument:
+def _tonic_at_note(
+    tonic_midi: int, key_changes: list[MelodyKeyChange], note: MelodyNote
+) -> int:
+    tonic = tonic_midi
+    for change in key_changes:
+        if note.start_16th is not None and change.start_16th is not None:
+            if change.start_16th > note.start_16th:
+                break
+        elif change.at_ms > note.start_ms:
+            break
+        tonic = change.tonic_midi
+    return tonic
+
+
+def _is_minor_key(original_key: str) -> bool:
+    return bool(re.search(r"(?:m|min)$", original_key.strip()))
+
+
+def filter_vocal_glitches(
+    document: MelodyDocument, original_key: str = ""
+) -> tuple[MelodyDocument, int]:
+    """Drop very short unlinked out-of-scale vocal glitch notes."""
+    linked_vocals = sum(
+        1 for note in document.notes if note.source == "vocals" and note.lyric_line_id is not None
+    )
+    if linked_vocals < 16:
+        return document, 0
+    diatonic = _MINOR_DIATONIC if _is_minor_key(original_key) else _MAJOR_DIATONIC
+    vocal_indices = [idx for idx, note in enumerate(document.notes) if note.source == "vocals"]
+    drop_indices: set[int] = set()
+    for pos, idx in enumerate(vocal_indices):
+        note = document.notes[idx]
+        if note.lyric_line_id is not None:
+            continue
+        short_dur = (note.end_ms - note.start_ms) <= 160 or note.duration_16ths == 1
+        if not short_dur:
+            continue
+        tonic = _tonic_at_note(document.tonic_midi, document.key_changes, note)
+        if (note.midi - tonic) % 12 in diatonic:
+            continue
+        neighbors = []
+        if pos > 0:
+            neighbors.append(document.notes[vocal_indices[pos - 1]].midi)
+        if pos + 1 < len(vocal_indices):
+            neighbors.append(document.notes[vocal_indices[pos + 1]].midi)
+        if neighbors and all(abs(note.midi - n_midi) >= 3 for n_midi in neighbors):
+            drop_indices.add(idx)
+    if not drop_indices:
+        return document, 0
+    kept = [note for idx, note in enumerate(document.notes) if idx not in drop_indices]
+    return document.model_copy(update={"notes": kept}), len(drop_indices)
+
+
+def apply_repeated_phrase_pitch_consensus(
+    document: MelodyDocument,
+    lyrics: LyricsDocument | None,
+    original_key: str = "",
+) -> tuple[MelodyDocument, int]:
+    """Use repeated identical lyric lines to correct 1-2 semitone pitch errors.
+
+    Operates on scale-relative pitch classes so transposed choruses (e.g. +1
+    semitone modulation) still contribute to the same consensus.
+    """
+    if lyrics is None or not document.notes:
+        return document, 0
+    diatonic = _MINOR_DIATONIC if _is_minor_key(original_key) else _MAJOR_DIATONIC
+    text_by_line = {
+        line.id: re.sub(r"\s+", "", line.text)
+        for line in lyrics.lines
+        if line.text.strip()
+    }
+    # Group (note_index, scale_degree_pc) by (normalized_line_text, character_index)
+    buckets: dict[tuple[str, int], list[tuple[int, int, int]]] = defaultdict(list)
+    for idx, note in enumerate(document.notes):
+        if (
+            note.source != "vocals"
+            or note.lyric_line_id is None
+            or note.lyric_character_index is None
+        ):
+            continue
+        norm_text = text_by_line.get(note.lyric_line_id)
+        if not norm_text or len(norm_text) < 3:
+            continue
+        tonic = _tonic_at_note(document.tonic_midi, document.key_changes, note)
+        rel_pc = (note.midi - tonic) % 12
+        buckets[(norm_text, note.lyric_character_index)].append((idx, rel_pc, tonic))
+
+    updated = list(document.notes)
+    fixes = 0
+    for entries in buckets.values():
+        if len(entries) < 2:
+            continue
+        counts = Counter(pc for _, pc, _ in entries)
+        if len(counts) <= 1:
+            continue
+        top_pc, top_count = counts.most_common(1)[0]
+        target_pc: int | None = None
+        if len(entries) >= 3 and top_count >= 2 and top_count > len(entries) / 2:
+            target_pc = top_pc
+        elif len(entries) == 2:
+            pc_a, pc_b = entries[0][1], entries[1][1]
+            diff = min((pc_a - pc_b) % 12, (pc_b - pc_a) % 12)
+            if diff == 1:
+                a_in = pc_a in diatonic
+                b_in = pc_b in diatonic
+                if a_in and not b_in:
+                    target_pc = pc_a
+                elif b_in and not a_in:
+                    target_pc = pc_b
+        if target_pc is None:
+            continue
+        for idx, rel_pc, _tonic in entries:
+            if rel_pc == target_pc:
+                continue
+            delta = (target_pc - rel_pc) % 12
+            if delta > 6:
+                delta -= 12
+            if abs(delta) <= 2:
+                updated[idx] = updated[idx].model_copy(
+                    update={"midi": updated[idx].midi + delta}
+                )
+                fixes += 1
+    if not fixes:
+        return document, 0
+    return document.model_copy(update={"notes": updated}), fixes
+
+
+def refine_existing_melody(
+    document: MelodyDocument,
+    duration_ms: int,
+    *,
+    lyrics: LyricsDocument | None = None,
+    original_key: str = "",
+) -> MelodyDocument:
     """Refine an already-saved MelodyDocument without re-running audio models.
 
     Applies chord-guided bar phase/meter refinement (merging false consecutive
-    2/4 bars and fixing 1-beat phase shifts), vocal octave-jump smoothing, and
-    systematic onset-latency compensation on the existing beat grid.
+    2/4 bars and fixing 1-beat phase shifts), vocal octave-jump smoothing,
+    systematic onset-latency compensation, glitch filtering, and repeated-phrase
+    pitch consensus on the existing beat grid.
     """
     if len(document.bars) < 4:
         return document
@@ -672,4 +812,7 @@ def refine_existing_melody(document: MelodyDocument, duration_ms: int) -> Melody
         beats_ms=tuple(clean_beats),
         downbeats_ms=tuple(clean_downbeats),
     )
-    return beat_led_melody(document, rhythm, duration_ms, meter=4)
+    refined = beat_led_melody(document, rhythm, duration_ms, meter=4)
+    refined, _ = filter_vocal_glitches(refined, original_key)
+    refined, _ = apply_repeated_phrase_pitch_consensus(refined, lyrics, original_key)
+    return refined

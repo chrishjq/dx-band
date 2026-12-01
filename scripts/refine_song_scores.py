@@ -16,8 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from dxband.analysis.beat_led_score import refine_existing_melody
+from dxband.analysis.beat_led_score import (
+    apply_repeated_phrase_pitch_consensus,
+    filter_vocal_glitches,
+    refine_existing_melody,
+)
 from dxband.analysis.sheetsage2_package import melody_rhythm_summary
+from dxband.models.lyric import LyricsDocument
 from dxband.models.melody import MelodyDocument
 from dxband.models.song import SongConfig
 
@@ -83,7 +88,24 @@ def process_song_dir(song_dir: Path, *, apply: bool, backup_root: Path | None) -
         return
     config = SongConfig.model_validate_json(song_path.read_text(encoding="utf-8"))
     before = MelodyDocument.model_validate_json(melody_path.read_text(encoding="utf-8"))
-    after = refine_existing_melody(before, config.duration_ms)
+    lyrics_path = song_dir / "lyrics.json"
+    lyrics = (
+        LyricsDocument.model_validate_json(lyrics_path.read_text(encoding="utf-8"))
+        if lyrics_path.exists()
+        else None
+    )
+    after = refine_existing_melody(
+        before,
+        config.duration_ms,
+        lyrics=lyrics,
+        original_key=config.musical.original_key,
+    )
+    # Also report glitch and consensus counts on the beat-led intermediate for visibility
+    mid_doc = refine_existing_melody(before, config.duration_ms)
+    _, dropped_glitches = filter_vocal_glitches(mid_doc, config.musical.original_key)
+    _, consensus_fixes = apply_repeated_phrase_pitch_consensus(
+        mid_doc, lyrics, config.musical.original_key
+    )
 
     b_strong, b_total = _chord_strong_beat_stats(before)
     a_strong, a_total = _chord_strong_beat_stats(after)
@@ -105,6 +127,7 @@ def process_song_dir(song_dir: Path, *, apply: bool, backup_root: Path | None) -
         f"{a_even}/{a_vtot} ({100*a_even/max(1,a_vtot):.1f}%)"
     )
     print(f"  bar@0 vs @1  : {b_b0}:{b_b1} -> {a_b0}:{a_b1}")
+    print(f"  pitch cleanup: dropped_glitches={dropped_glitches}, consensus_fixes={consensus_fixes}")
 
     if apply:
         if backup_root is not None:

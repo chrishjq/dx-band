@@ -8,9 +8,12 @@ from dxband.analysis.beat_led_score import (
     _estimate_onset_latency_ms,
     _refine_bar_indices_with_chords,
     _smooth_vocal_octave_jumps,
+    apply_repeated_phrase_pitch_consensus,
+    filter_vocal_glitches,
 )
 from dxband.analysis.vocal_track_alignment import align_chords_to_vocals
-from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyNote
+from dxband.models.lyric import LyricLine, LyricsDocument
+from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyKeyChange, MelodyNote
 
 
 def test_refine_bar_indices_merges_consecutive_two_beat_bars() -> None:
@@ -110,3 +113,70 @@ def test_align_chords_to_strong_beats_fixes_sustained_drift_and_keeps_passing_ch
 
     # Every chord should now land on a strong beat (b1=0 or b3=8)
     assert all((c.start_16th % 16) in (0, 8) for c in aligned if c.start_16th is not None)
+
+
+def test_filter_vocal_glitches_drops_short_unlinked_chromatic_spike() -> None:
+    # 16 linked diatonic C-major vocal notes plus 1 short unlinked chromatic glitch (C# = 61)
+    notes = [
+        MelodyNote(
+            start_ms=i * 500,
+            end_ms=i * 500 + 300,
+            midi=64,
+            source="vocals",
+            start_16th=i * 2,
+            duration_16ths=2,
+            lyric_line_id="l1",
+            lyric_character_index=i,
+        )
+        for i in range(16)
+    ]
+    notes.insert(
+        5,
+        MelodyNote(
+            start_ms=2350,
+            end_ms=2450,
+            midi=61,
+            source="vocals",
+            start_16th=9,
+            duration_16ths=1,
+        ),
+    )
+    doc = MelodyDocument(tonic_midi=60, coverage_end_ms=9000, notes=notes)
+
+    cleaned, dropped = filter_vocal_glitches(doc, "C")
+
+    assert dropped == 1
+    assert len(cleaned.notes) == 16
+    assert all(note.midi == 64 for note in cleaned.notes)
+
+
+def test_repeated_phrase_pitch_consensus_fixes_semitone_error_across_modulation() -> None:
+    # Three repetitions of "爱你所爱": 1st & 3rd (transposed +1) agree on degree 4 (E/F),
+    # 2nd has a 1-semitone recognition error (Eb = 63 instead of E = 64).
+    lyrics = LyricsDocument(
+        schema_version=1,
+        title="test",
+        language="zh",
+        timing_mode="line",
+        lines=[
+            LyricLine(id="line-0001", start_ms=0, end_ms=1000, text="爱你所爱"),
+            LyricLine(id="line-0002", start_ms=2000, end_ms=3000, text="爱你所爱"),
+            LyricLine(id="line-0003", start_ms=4000, end_ms=5000, text="爱你所爱"),
+        ],
+    )
+    notes = [
+        MelodyNote(start_ms=0, end_ms=400, midi=64, source="vocals", lyric_line_id="line-0001", lyric_character_index=0),
+        MelodyNote(start_ms=2000, end_ms=2400, midi=63, source="vocals", lyric_line_id="line-0002", lyric_character_index=0),
+        MelodyNote(start_ms=4000, end_ms=4400, midi=65, source="vocals", lyric_line_id="line-0003", lyric_character_index=0),
+    ]
+    doc = MelodyDocument(
+        tonic_midi=60,
+        coverage_end_ms=6000,
+        key_changes=[MelodyKeyChange(at_ms=3500, tonic_midi=61)],
+        notes=notes,
+    )
+
+    fixed, count = apply_repeated_phrase_pitch_consensus(doc, lyrics, "C")
+
+    assert count == 1
+    assert [n.midi for n in fixed.notes] == [64, 64, 65]

@@ -9,7 +9,11 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from dxband.analysis.beat_led_score import read_beat_led_analysis
+from dxband.analysis.beat_led_score import (
+    apply_repeated_phrase_pitch_consensus,
+    filter_vocal_glitches,
+    read_beat_led_analysis,
+)
 from dxband.analysis.sheetsage2_package import SheetSage2Analysis
 from dxband.creation.asr_lyrics import correct_asr_lyrics
 from dxband.creation.score_lyric_alignment import (
@@ -44,4 +48,6 @@ def assemble_song_analysis(
         lyrics, melody = link_lyrics_to_score_without_retiming(lyrics, score.melody)
     else:
         lyrics, melody = align_lyrics_to_score(reference, score.melody)
+    melody, _ = filter_vocal_glitches(melody, score.original_key)
+    melody, _ = apply_repeated_phrase_pitch_consensus(melody, lyrics, score.original_key)
     return SongAnalysis(score, lyrics, refine_vocal_notation(melody, lyrics))

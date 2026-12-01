@@ -238,13 +238,21 @@ def _add_melody_to_rows(
         if position + 1 < len(grid_notes):
             next_step, _, following = grid_notes[position + 1]
             distance = next_step - step
+            same_lyric_line = (
+                note.lyric_line_id is not None
+                and note.lyric_line_id == following.lyric_line_id
+            )
+            gap_ms = following.start_ms - note.end_ms
             if (
                 distance - duration == 1
                 and step not in triplet_steps
                 and note.source == following.source
-                and -60 <= following.start_ms - note.end_ms <= 60
+                and (
+                    (-60 <= gap_ms <= 60)
+                    or (same_lyric_line and duration in (1, 2, 3) and -60 <= gap_ms <= 280)
+                )
             ):
-                duration = distance  # The apparent sixteenth rest is rounding, not a silence.
+                duration = distance  # Absorb rounding or brief intra-phrase breath rests.
             duration = min(duration, distance)
         effective_durations[index] = duration
     occupied_notes = [
