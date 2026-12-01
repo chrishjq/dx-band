@@ -11,7 +11,13 @@ from dxband.workers.separate_worker import run_separation
 
 
 def _emit(event: WorkerEvent) -> None:
-    print(encode_event(event), flush=True)
+    payload = encode_event(event)
+    try:
+        print(payload, flush=True)
+    except UnicodeEncodeError:
+        # Fallback for frozen Windows builds whose stdio is still bound to a
+        # locale code page: keep the line valid JSON and ASCII-only.
+        print(payload.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -94,7 +94,7 @@ class FunAsrRunner:
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=120,  # cold start of frozen Windows torch imports can exceed 30s
             creationflags=subprocess_creation_flags(),
         )
         if probe.returncode:
