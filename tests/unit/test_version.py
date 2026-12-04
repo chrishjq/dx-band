@@ -1,13 +1,19 @@
 # SPDX-FileCopyrightText: 2026 DX Band
 # SPDX-License-Identifier: GPL-3.0-only
 
+import tomllib
+from pathlib import Path
+
 import pytest
 
 from dxband.version import __version__, release_version_tuple
 
 
 def test_source_version_uses_fixed_release_number() -> None:
-    assert __version__ == "2026.11.10.1"
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert __version__ == expected
+    assert release_version_tuple(__version__)
 
 
 def test_release_version_ordering() -> None:

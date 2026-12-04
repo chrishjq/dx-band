@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -27,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from dxband.services.application_paths import default_application_data_root
+from dxband.services.application_paths import default_application_data_root, default_log_directory
 from dxband.services.bundle_paths import is_frozen
 from dxband.version import __version__, release_version_tuple
 
@@ -447,6 +448,34 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _ensure_directory_writable(directory: Path) -> None:
+    """Verify actual write permission by creating and removing a probe file."""
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=directory,
+            prefix=".dxband-write-test-",
+            delete=True,
+        ):
+            pass
+    except OSError as exc:
+        raise UpdateError(f"当前安装目录无写入权限：{directory}") from exc
+
+
+def _cleanup_stale_update_artifacts(parent_dir: Path, updates_dir: Path) -> None:
+    """Best-effort cleanup of leftovers from previously interrupted updates."""
+    if parent_dir.is_dir():
+        for entry in parent_dir.glob(".dxband-update-stage-*"):
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+    if updates_dir.is_dir():
+        for pattern in ("apply_update_*.ps1", "apply_update_*.sh"):
+            for script in updates_dir.glob(pattern):
+                try:
+                    script.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
 def _build_windows_updater_script(
     *,
     old_pid: int,
@@ -455,11 +484,14 @@ def _build_windows_updater_script(
     stage_dir: Path,
     archive_path: Path,
     script_path: Path,
+    log_path: Path | None = None,
 ) -> str:
     backup_dir = target_dir.with_name(f"{target_dir.name}.bak")
+    resolved_log_path = log_path or script_path.with_suffix(".log")
     return "\n".join(
         (
             "$ErrorActionPreference = 'Stop'",
+            "Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())",
             f"$OldPid = {old_pid}",
             f"$Target = {_ps_quote(str(target_dir))}",
             f"$Staged = {_ps_quote(str(staged_dir))}",
@@ -467,27 +499,86 @@ def _build_windows_updater_script(
             f"$StageRoot = {_ps_quote(str(stage_dir))}",
             f"$Archive = {_ps_quote(str(archive_path))}",
             f"$Self = {_ps_quote(str(script_path))}",
+            f"$LogFile = {_ps_quote(str(resolved_log_path))}",
+            "function Write-Log([string]$Message) {",
+            "  try {",
+            "    $logDir = Split-Path -Parent $LogFile",
+            "    if ($logDir -and (-not (Test-Path -LiteralPath $logDir))) {",
+            "      New-Item -ItemType Directory -Force -Path $logDir | Out-Null",
+            "    }",
+            "    $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
+            "    [System.IO.File]::AppendAllText($LogFile, \"[$stamp] $Message`r`n\", (New-Object System.Text.UTF8Encoding $false))",
+            "  } catch {}",
+            "}",
+            "function Invoke-WithRetry([string]$Description, [scriptblock]$Action, [int]$Attempts = 20, [int]$DelayMs = 500) {",
+            "  for ($attempt = 1; $attempt -le $Attempts; $attempt++) {",
+            "    try {",
+            "      & $Action",
+            "      return",
+            "    } catch {",
+            "      if ($attempt -ge $Attempts) {",
+            "        Write-Log \"$Description failed after $Attempts attempts: $($_.Exception.Message)\"",
+            "        throw",
+            "      }",
+            "      Write-Log \"$Description attempt $attempt failed: $($_.Exception.Message)\"",
+            "      Start-Sleep -Milliseconds $DelayMs",
+            "    }",
+            "  }",
+            "}",
+            'Write-Log "Starting update: Target=$Target Staged=$Staged OldPid=$OldPid"',
             "for ($i = 0; $i -lt 60; $i++) {",
             "  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }",
             "  Start-Sleep -Milliseconds 500",
             "}",
-            "Start-Sleep -Seconds 1",
-            "if (Test-Path $Backup) { Remove-Item -Recurse -Force $Backup }",
-            "Move-Item -Force $Target $Backup",
-            "try {",
-            "  Move-Item -Force $Staged $Target",
-            "} catch {",
-            "  if ((Test-Path $Backup) -and (-not (Test-Path $Target))) {",
-            "    Move-Item -Force $Backup $Target",
+            "$targetPrefix = $Target.TrimEnd('\\', '/') + '\\'",
+            "for ($i = 0; $i -lt 20; $i++) {",
+            "  $blocking = @()",
+            "  foreach ($proc in (Get-Process -ErrorAction SilentlyContinue)) {",
+            "    try {",
+            "      $procPath = $proc.Path",
+            "      if ($procPath -and ($procPath.StartsWith($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or $procPath.Equals($Target, [System.StringComparison]::OrdinalIgnoreCase))) {",
+            "        $blocking += $proc",
+            "      }",
+            "    } catch {}",
             "  }",
-            "  throw",
+            "  if ($blocking.Count -eq 0) { break }",
+            "  Write-Log ('Waiting for child processes under target: ' + (($blocking | ForEach-Object { \"$($_.ProcessName)($($_.Id))\" }) -join ', '))",
+            "  Start-Sleep -Milliseconds 500",
             "}",
+            "Start-Sleep -Milliseconds 500",
             "$Exe = Join-Path $Target 'DX Band.exe'",
+            "try {",
+            "  if (Test-Path -LiteralPath $Backup) {",
+            "    Invoke-WithRetry 'Remove stale backup' { Remove-Item -LiteralPath $Backup -Recurse -Force }",
+            "  }",
+            "  Invoke-WithRetry 'Move current install to backup' { Move-Item -LiteralPath $Target -Destination $Backup -Force }",
+            "  Invoke-WithRetry 'Move staged update to target' { Move-Item -LiteralPath $Staged -Destination $Target -Force }",
+            "} catch {",
+            '  Write-Log "Update replacement failed: $($_.Exception.Message)"',
+            "  if ((Test-Path -LiteralPath $Backup) -and (-not (Test-Path -LiteralPath $Target))) {",
+            "    try {",
+            "      Invoke-WithRetry 'Rollback backup to target' { Move-Item -LiteralPath $Backup -Destination $Target -Force }",
+            "      Write-Log 'Rolled back to previous version.'",
+            "    } catch {",
+            '      Write-Log "Rollback failed: $($_.Exception.Message)"',
+            "    }",
+            "  }",
+            "  if (Test-Path -LiteralPath $Exe) {",
+            "    try {",
+            "      Start-Process -FilePath $Exe -WorkingDirectory $Target",
+            "      Write-Log 'Relaunched existing version after failed update.'",
+            "    } catch {",
+            '      Write-Log "Failed to relaunch existing version: $($_.Exception.Message)"',
+            "    }",
+            "  }",
+            "  exit 1",
+            "}",
+            "Write-Log 'Update files swapped successfully. Launching new version.'",
             "Start-Process -FilePath $Exe -WorkingDirectory $Target",
-            "Remove-Item -Recurse -Force $Backup -ErrorAction SilentlyContinue",
-            "Remove-Item -Recurse -Force $StageRoot -ErrorAction SilentlyContinue",
-            "Remove-Item -Force $Archive -ErrorAction SilentlyContinue",
-            "Remove-Item -Force $Self -ErrorAction SilentlyContinue",
+            "Remove-Item -LiteralPath $Backup -Recurse -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -LiteralPath $Archive -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -LiteralPath $Self -Force -ErrorAction SilentlyContinue",
             "",
         )
     )
@@ -504,8 +595,12 @@ def stage_and_launch_updater(
     target = install_target or current_install_target()
     if target is None or not target.exists():
         raise UpdateError("仅支持在已安装的正式版应用中执行自动更新")
-    if not os.access(target.parent, os.W_OK) or not os.access(target, os.W_OK):
-        raise UpdateError(f"当前安装目录无写入权限：{target.parent}")
+    _ensure_directory_writable(target.parent)
+    if target.is_dir():
+        _ensure_directory_writable(target)
+
+    updates_dir = updates_directory()
+    _cleanup_stale_update_artifacts(target.parent, updates_dir)
 
     current_pid = os.getpid() if pid is None else pid
     stage_dir = target.parent / f".dxband-update-stage-{current_pid}"
@@ -518,7 +613,7 @@ def stage_and_launch_updater(
             capture_output=True,
             check=False,
         )
-        script_path = updates_directory() / f"apply_update_{current_pid}.sh"
+        script_path = updates_dir / f"apply_update_{current_pid}.sh"
         script_path.parent.mkdir(parents=True, exist_ok=True)
         script_path.write_text(
             _build_macos_updater_script(
@@ -535,6 +630,7 @@ def stage_and_launch_updater(
         if launch:
             subprocess.Popen(
                 ["/bin/sh", str(script_path)],
+                cwd=str(script_path.parent),
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -543,8 +639,10 @@ def stage_and_launch_updater(
         return script_path
 
     if sys.platform == "win32":
-        script_path = updates_directory() / f"apply_update_{current_pid}.ps1"
+        script_path = updates_dir / f"apply_update_{current_pid}.ps1"
         script_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path = default_log_directory() / f"updater_{current_pid}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         script_path.write_text(
             _build_windows_updater_script(
                 old_pid=current_pid,
@@ -553,8 +651,9 @@ def stage_and_launch_updater(
                 stage_dir=stage_dir,
                 archive_path=archive_path,
                 script_path=script_path,
+                log_path=log_path,
             ),
-            encoding="utf-8",
+            encoding="utf-8-sig",
         )
         if launch:
             flags = (
@@ -573,6 +672,7 @@ def stage_and_launch_updater(
                     "-File",
                     str(script_path),
                 ],
+                cwd=str(script_path.parent),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -254,6 +254,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only refresh FFmpeg binaries (keep existing models)",
     )
+    parser.add_argument(
+        "--force-ffmpeg",
+        action="store_true",
+        help="Force re-downloading FFmpeg binaries even if already present",
+    )
     args = parser.parse_args(argv)
 
     _clear_proxy_env()
@@ -266,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     force_ffmpeg = True
     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == args.platform:
         force_ffmpeg = False
-    stage_ffmpeg(args.platform, force=force_ffmpeg or args.ffmpeg_only)
+    stage_ffmpeg(args.platform, force=force_ffmpeg or args.force_ffmpeg)
 
     if args.ffmpeg_only:
         (OUT / "manifest.json").write_text(

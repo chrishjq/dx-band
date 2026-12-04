@@ -104,7 +104,25 @@ DX_BAND_PREPARE_MODELS=1 ./scripts/build_macos_release.sh --full
 
 在 Windows 上建议先将仓库复制到本地磁盘（如 `D:\dx-band-build`）再编译，速度更快且避免 SMB 文件锁问题。
 
-### 6.2 构建主程序更新包（日常发布推荐）
+### 6.2 一次同时构建完整包与更新包（推荐）
+
+当需要同时发布 Windows 完整安装包与主程序更新包时，使用 `-Both` 只会执行一次 PyInstaller 编译，并直接将本地模型流式归档进完整安装包（跳过耗时拷贝与重下 FFmpeg）：
+
+```powershell
+cd D:\dx-band-build
+.\scripts\build_windows_release.ps1 -Both -Notes "本次更新说明"
+```
+
+构建产物均位于 `out\`：
+- `out\DX-Band-<版本号>-windows-x64-app.zip`：主程序更新包
+- `out\DX-Band-<版本号>-windows-x64.zip`：首次完整安装包（含模型与 FFmpeg）
+- `out\latest.json`：自动生成/合并的版本清单
+
+> 常用加速参数：
+> - `-SkipSync`：依赖未变化时跳过 `uv sync`
+> - `-Clean`：仅当需要强制清空 `build\pyinstaller-windows` 缓存时才加此参数（默认复用缓存）
+
+### 6.3 仅构建主程序更新包（日常发布推荐）
 
 在 Windows PowerShell 中进入仓库根目录执行：
 
@@ -116,10 +134,10 @@ DX_BAND_PREPARE_MODELS=1 ./scripts/build_macos_release.sh --full
 - `out\DX-Band-<版本号>-windows-x64-app.zip`：主程序更新包
 - `out\latest.json`：自动生成的版本清单（若 `out\latest.json` 已存在同版本的 `macos-arm64` 条目，会自动合并）
 
-### 6.3 构建首次完整安装包（含模型）
+### 6.4 仅构建首次完整安装包（含模型）
 
 ```powershell
-# 使用已准备好的 build\bundled-resources（会自动刷新 Windows 版 FFmpeg）
+# 使用已准备好的 build\bundled-resources（已存在的 Windows 版 FFmpeg 会自动跳过下载）
 .\scripts\build_windows_release.ps1
 
 # 从零准备模型并打包

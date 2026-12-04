@@ -98,7 +98,7 @@ fi
 
 if [[ "$MODE" == "app-only" ]]; then
   rm -f "$DIST_DIR/$UPDATE_ZIP_NAME"
-  echo "Archiving $UPDATE_ZIP_NAME…"
+  echo "Archiving ${UPDATE_ZIP_NAME}..."
   ditto -c -k --sequesterRsrc --keepParent "$DIST_DIR/$APP_NAME" "$DIST_DIR/$UPDATE_ZIP_NAME"
 
   MANIFEST_PATH="$DIST_DIR/latest.json"

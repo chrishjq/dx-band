@@ -8,6 +8,7 @@ import io
 import json
 import sys
 import threading
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -266,9 +267,78 @@ def test_updater_scripts_include_backup_and_rollback(tmp_path: Path) -> None:
         script_path=tmp_path / "apply.ps1",
     )
     assert "$OldPid = 67890" in win_script
-    assert "Move-Item -Force $Target $Backup" in win_script
-    assert "Move-Item -Force $Backup $Target" in win_script
+    assert "Set-Location -LiteralPath" in win_script
+    assert "Invoke-WithRetry" in win_script
+    assert "$LogFile" in win_script
+    assert "Move-Item -LiteralPath $Target -Destination $Backup -Force" in win_script
+    assert "Move-Item -LiteralPath $Backup -Destination $Target -Force" in win_script
     assert "Start-Process -FilePath $Exe" in win_script
+
+
+def test_stage_and_launch_updater_windows_uses_bom_cwd_and_cleans_stale(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    parent_dir = tmp_path / "测试用户" / "桌面"
+    install_target = parent_dir / "DX Band"
+    install_target.mkdir(parents=True)
+    (install_target / "DX Band.exe").write_bytes(b"old-exe")
+
+    stale_stage = parent_dir / ".dxband-update-stage-999"
+    stale_stage.mkdir()
+    (stale_stage / "old.txt").write_text("stale", encoding="utf-8")
+
+    updates_dir = tmp_path / "updates"
+    updates_dir.mkdir()
+    stale_script = updates_dir / "apply_update_999.ps1"
+    stale_script.write_text("stale", encoding="utf-8")
+
+    logs_dir = tmp_path / "logs"
+
+    archive_path = tmp_path / "update.zip"
+    with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("DX Band/DX Band.exe", b"new-exe")
+
+    popen_calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> object:
+        popen_calls.append((cmd, kwargs))
+        return object()
+
+    monkeypatch.setattr(app_updater.sys, "platform", "win32")
+    monkeypatch.setattr(app_updater, "updates_directory", lambda: updates_dir)
+    monkeypatch.setattr(app_updater, "default_log_directory", lambda: logs_dir)
+    monkeypatch.setattr(app_updater.subprocess, "Popen", fake_popen)
+
+    script_path = app_updater.stage_and_launch_updater(
+        archive_path,
+        install_target=install_target,
+        pid=1234,
+        launch=True,
+    )
+
+    assert script_path == updates_dir / "apply_update_1234.ps1"
+    raw = script_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    assert "测试用户" in text
+    assert str(logs_dir / "updater_1234.log") in text
+    assert len(popen_calls) == 1
+    cmd, kwargs = popen_calls[0]
+    assert kwargs["cwd"] == str(updates_dir)
+    assert str(script_path) in cmd
+    assert not stale_stage.exists()
+    assert not stale_script.exists()
+
+
+def test_ensure_directory_writable_raises_on_permission_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def raise_perm(*_args: Any, **_kwargs: Any) -> Any:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(app_updater.tempfile, "NamedTemporaryFile", raise_perm)
+    with pytest.raises(app_updater.UpdateError, match="无写入权限"):
+        app_updater._ensure_directory_writable(tmp_path)
 
 
 def test_generate_update_manifest_merges_platforms_for_same_version(tmp_path: Path) -> None:
