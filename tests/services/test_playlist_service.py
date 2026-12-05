@@ -22,6 +22,27 @@ def test_playlist_persists_repeated_songs_and_operates_on_entries(tmp_path: Path
     assert service.load() == ("song-a", "song-b", "song-b", "song-a", "song-c")
 
 
+def test_playlist_move_to_reorders_arbitrarily_and_clamps(tmp_path: Path) -> None:
+    service = PlaylistService(tmp_path)
+    service.add(("song-a", "song-b", "song-c", "song-d"))
+
+    assert service.move_to(0, 2) == 2
+    assert service.load() == ("song-b", "song-c", "song-a", "song-d")
+
+    assert service.move_to(3, 1) == 1
+    assert service.load() == ("song-b", "song-d", "song-c", "song-a")
+
+    assert service.move_to(1, 1) == 1
+    assert service.move_to(1, 99) == 3
+    assert service.load() == ("song-b", "song-c", "song-a", "song-d")
+
+    assert service.move_to(2, -5) == 0
+    assert service.load() == ("song-a", "song-b", "song-c", "song-d")
+
+    assert service.move_to(10, 0) == 10
+    assert service.load() == ("song-a", "song-b", "song-c", "song-d")
+
+
 def test_next_song_skips_missing_and_does_not_loop(tmp_path: Path) -> None:
     service = PlaylistService(tmp_path)
     service.add(("song-a", "missing", "song-b"))

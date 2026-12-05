@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -63,6 +64,7 @@ from dxband.ui.branding import APP_WINDOW_TITLE, application_icon, sidebar_logo
 from dxband.ui.controllers.creation_controller import CreationController
 from dxband.ui.controllers.library_controller import LibraryController
 from dxband.ui.controllers.playback_controller import PlaybackController
+from dxband.ui.dialogs.add_to_playlist_dialog import AddToPlaylistDialog
 from dxband.ui.i18n import UiTranslator
 from dxband.ui.pages.create_song_page import CreateSongPage
 from dxband.ui.pages.library_page import LibraryPage
@@ -161,14 +163,14 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage()
         self.settings_page.set_language(self.settings_service.load_language())
         page_specs: list[tuple[str, str, QWidget]] = [
-            ("播放控制", "playback.svg", self.playback_page),
             ("歌曲库", "library.svg", self.library_page),
+            ("播放控制", "playback.svg", self.playback_page),
             ("设置", "settings.svg", self.settings_page),
         ]
         self._navigation_pages = tuple(page for _title, _icon, page in page_specs)
         for page in (
-            self.playback_page,
             self.library_page,
+            self.playback_page,
             self.create_song_page,
             self.settings_page,
         ):
@@ -320,10 +322,11 @@ class MainWindow(QMainWindow):
         self.creation_controller.creation_active_changed.connect(
             self._set_creation_active
         )
-        self.library_page.add_to_playlist_requested.connect(self._add_to_playlist)
+        self.playlist_page.add_songs_requested.connect(self._open_add_songs_dialog)
         self.playlist_page.load_requested.connect(self._load_playlist_song)
         self.playlist_page.remove_requested.connect(self._remove_from_playlist)
         self.playlist_page.move_requested.connect(self._move_playlist_song)
+        self.playlist_page.reorder_requested.connect(self._reorder_playlist_song)
         self.creation_controller.song_created.connect(self._created_song_ready_for_editing)
         # Qt WebEngine creates short-lived native widgets. A Python event filter on
         # QApplication can receive them while they are being destroyed and crash
@@ -333,7 +336,8 @@ class MainWindow(QMainWindow):
         self.playback_page.installEventFilter(self)
         for child in self.playback_page.findChildren(QWidget):
             child.installEventFilter(self)
-        self.navigation.setCurrentRow(self._navigation_index(self.playback_page))
+        self.navigation.setCurrentRow(self._navigation_index(self.library_page))
+        self._refresh_playlist()
         self.playback_controller.restore_web_displays()
         if is_frozen() or os.environ.get("DX_BAND_ENABLE_UPDATE_CHECK") == "1":
             QTimer.singleShot(3000, self._check_for_updates_silently)
@@ -374,15 +378,25 @@ class MainWindow(QMainWindow):
     def _clear_pending_playlist_entry(self, value: object) -> None:
         self._pending_playlist_entry = None
         self._song_load_in_progress = True
+        self.playback_controller.stop_for_song_change()
         if isinstance(value, Path):
             package = next(
                 (song for song in self._available_songs.values() if song.root == value),
                 None,
             )
+            if package is None:
+                self._available_songs = {
+                    song.config.song_id: song for song in self.library_service.scan().songs
+                }
+                package = next(
+                    (song for song in self._available_songs.values() if song.root == value),
+                    None,
+                )
             if package is not None:
                 self.playback_page.set_loading(
                     package.config.title, package.config.artist, validating=True
                 )
+        self.navigation.setCurrentRow(self._navigation_index(self.playback_page))
 
     def _song_load_failed(self, message: str) -> None:
         self._pending_playlist_entry = None
@@ -629,7 +643,6 @@ class MainWindow(QMainWindow):
                 self._available_songs,
                 current_index=current_index,
             )
-            self.library_page.set_playlist_song_ids(song_ids)
             if self.pages.currentWidget() is self.playback_page:
                 self._ensure_playlist_song_loaded(song_ids)
             self._update_queue_controls()
@@ -676,6 +689,36 @@ class MainWindow(QMainWindow):
             return index
         return values.index(current_id) if current_id in values else None
 
+    def _open_add_songs_dialog(self) -> None:
+        try:
+            songs = sorted(
+                self.library_service.scan().songs,
+                key=lambda item: item.config.created_at,
+                reverse=True,
+            )
+            existing_ids = self.playlist_service.load()
+        except Exception as exc:
+            self.playlist_page.show_status(f"读取歌曲库失败：{exc}")
+            return
+        dialog = AddToPlaylistDialog(
+            songs,
+            existing_song_ids=existing_ids,
+            parent=self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._add_song_ids_to_playlist(dialog.selected_song_ids())
+
+    def _add_song_ids_to_playlist(self, song_ids: tuple[str, ...]) -> None:
+        if not song_ids:
+            return
+        try:
+            added = self.playlist_service.add(song_ids)
+        except Exception as exc:
+            self.playlist_page.show_status(f"添加到播放列表失败：{exc}")
+            return
+        self._refresh_playlist()
+        self.playlist_page.show_status(f"已加入 {added} 首歌曲")
+
     def _add_to_playlist(self, value: object) -> None:
         if not isinstance(value, tuple):
             return
@@ -685,15 +728,9 @@ class MainWindow(QMainWindow):
             song_id for song_id, package in self._available_songs.items() if package.root in paths
         )
         if len(song_ids) != len(paths):
-            self.library_page.show_error("部分歌曲已不存在，请刷新歌曲库后重试")
+            self.playlist_page.show_status("部分歌曲已不存在，请刷新歌曲库后重试")
             return
-        try:
-            added = self.playlist_service.add(song_ids)
-        except Exception as exc:
-            self.library_page.show_error(f"添加到播放列表失败：{exc}")
-            return
-        self._refresh_playlist()
-        self.library_page.status_label.setText(f"已加入 {added} 首歌曲")
+        self._add_song_ids_to_playlist(song_ids)
 
     def _remove_from_playlist(self, index: int) -> None:
         try:
@@ -713,6 +750,22 @@ class MainWindow(QMainWindow):
                 self._current_playlist_index = target
             elif self._current_playlist_index == target:
                 self._current_playlist_index = index
+            self._refresh_playlist()
+            self.playlist_page.song_list.selectRow(target)
+        except Exception as exc:
+            self.playlist_page.show_status(f"调整顺序失败：{exc}")
+
+    def _reorder_playlist_song(self, source_index: int, target_index: int) -> None:
+        try:
+            target = self.playlist_service.move_to(source_index, target_index)
+            current = self._current_playlist_index
+            if current is not None:
+                if current == source_index:
+                    self._current_playlist_index = target
+                elif source_index < current <= target:
+                    self._current_playlist_index = current - 1
+                elif target <= current < source_index:
+                    self._current_playlist_index = current + 1
             self._refresh_playlist()
             self.playlist_page.song_list.selectRow(target)
         except Exception as exc:

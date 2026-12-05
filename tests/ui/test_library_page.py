@@ -58,7 +58,7 @@ def test_library_table_shows_song_properties(
         "原KEY",
         "BPM",
         "创建日期",
-        "播放列表",
+        "操作",
     ]
     assert [page.song_list.item(0, column).text() for column in range(7)] == [
         "测试歌曲",
@@ -67,12 +67,12 @@ def test_library_table_shows_song_properties(
         "F#m",
         "127",
         "2026.09.30 19:30:00",
-        "未加入",
+        "",
     ]
     assert page.song_list.item(0, 5).textAlignment() & Qt.AlignmentFlag.AlignLeft
 
 
-def test_library_table_updates_colored_playlist_status(
+def test_library_table_has_inline_row_actions_and_no_bottom_action_bar(
     qtbot: QtBot,
     package_factory: Callable[[], Path],
 ) -> None:
@@ -80,103 +80,63 @@ def test_library_table_updates_colored_playlist_status(
     page = LibraryPage()
     qtbot.addWidget(page)
     page.show_scan_result(LibraryScanResult(songs=(package,), broken=()))
-    status_item = page.song_list.item(0, 6)
-    missing_color = status_item.foreground().color()
-    action_cell = page.song_list.cellWidget(0, 6)
-    assert action_cell is not None
-    add_button = action_cell.findChild(QPushButton, "libraryRowAddButton")
-    assert add_button is not None
-    assert add_button.text() == "加入"
-    assert not add_button.icon().isNull()
-    assert page.song_list.columnWidth(6) == 112
-    assert page.song_list.rowHeight(0) >= 42
-    page.resize(1066, 800)
-    page.show()
-    qtbot.wait(1)
-    assert action_cell.rect().contains(add_button.geometry())
 
-    page.set_playlist_song_ids((package.config.song_id,))
-
-    status_item = page.song_list.item(0, 6)
-    assert status_item.text() == "已加入"
-    assert status_item.foreground().color() != missing_color
-    assert page.song_list.cellWidget(0, 6) is None
-
-    page.set_playlist_song_ids(())
-    assert page.song_list.item(0, 6).text() == "未加入"
-    assert page.song_list.cellWidget(0, 6) is not None
-
-
-def test_library_row_add_button_emits_only_its_song_path(
-    qtbot: QtBot,
-    package_factory: Callable[[], Path],
-) -> None:
-    package = SongPackageValidator().validate(package_factory(), verify_media=False)
-    page = LibraryPage()
-    qtbot.addWidget(page)
-    requested: list[tuple[Path, ...]] = []
-    page.add_to_playlist_requested.connect(requested.append)
-    page.show_scan_result(LibraryScanResult(songs=(package,), broken=()))
-
-    action_cell = page.song_list.cellWidget(0, 6)
-    assert action_cell is not None
-    add_button = action_cell.findChild(QPushButton, "libraryRowAddButton")
-    assert add_button is not None
-    add_button.click()
-
-    assert requested == [(package.root,)]
-
-
-def test_library_actions_have_one_edit_button(qtbot: QtBot) -> None:
-    page = LibraryPage()
-    qtbot.addWidget(page)
-
-    buttons = (
-        page.add_button,
-        page.edit_button,
-        page.delete_button,
+    assert not hasattr(page, "add_button")
+    assert not hasattr(page, "edit_button")
+    assert not hasattr(page, "export_button")
+    assert not hasattr(page, "delete_button")
+    assert not any(
+        button.text() in {"添加到播放列表", "加载当前歌曲"}
+        for button in page.findChildren(QPushButton)
     )
-    assert [button.text() for button in buttons] == [
-        "添加到播放列表",
-        "修改",
+
+    action_cell = page.song_list.cellWidget(0, 6)
+    assert action_cell is not None
+    edit_button = action_cell.findChild(QPushButton, "libraryRowEditButton")
+    export_button = action_cell.findChild(QPushButton, "libraryRowExportButton")
+    delete_button = action_cell.findChild(QPushButton, "libraryRowDeleteButton")
+    assert edit_button is not None
+    assert export_button is not None
+    assert delete_button is not None
+    assert [button.text() for button in (edit_button, export_button, delete_button)] == [
+        "编辑",
+        "导出",
         "删除",
     ]
-    assert all(not button.icon().isNull() for button in buttons)
-    assert not any(button.text() == "加载当前歌曲" for button in page.findChildren(QPushButton))
+    assert all(not button.icon().isNull() for button in (edit_button, export_button, delete_button))
+    assert page.song_list.columnWidth(6) == 248
+    assert page.song_list.rowHeight(0) >= 42
+    page.resize(1100, 800)
+    page.show()
+    qtbot.wait(1)
+    for button in (edit_button, export_button, delete_button):
+        assert action_cell.rect().contains(button.geometry())
 
 
-def test_library_editor_emits_selected_song_path(
+def test_library_inline_action_buttons_emit_row_song_path(
     qtbot: QtBot,
     package_factory: Callable[[], Path],
 ) -> None:
     package = SongPackageValidator().validate(package_factory(), verify_media=False)
     page = LibraryPage()
     qtbot.addWidget(page)
-    requested: list[Path] = []
-    page.edit_requested.connect(requested.append)
+    edit_requests: list[Path] = []
+    export_requests: list[Path] = []
+    delete_requests: list[Path] = []
+    page.edit_requested.connect(edit_requests.append)
+    page.export_requested.connect(export_requests.append)
+    page.delete_requested.connect(delete_requests.append)
     page.show_scan_result(LibraryScanResult(songs=(package,), broken=()))
 
-    page.song_list.selectRow(0)
-    page.edit_button.click()
+    action_cell = page.song_list.cellWidget(0, 6)
+    assert action_cell is not None
+    action_cell.findChild(QPushButton, "libraryRowEditButton").click()
+    action_cell.findChild(QPushButton, "libraryRowExportButton").click()
+    action_cell.findChild(QPushButton, "libraryRowDeleteButton").click()
 
-    assert requested == [package.root]
-
-
-def test_library_export_emits_selected_song_path(
-    qtbot: QtBot,
-    package_factory: Callable[[], Path],
-) -> None:
-    package = SongPackageValidator().validate(package_factory(), verify_media=False)
-    page = LibraryPage()
-    qtbot.addWidget(page)
-    requested: list[Path] = []
-    page.export_requested.connect(requested.append)
-    page.show_scan_result(LibraryScanResult(songs=(package,), broken=()))
-
-    page.song_list.selectRow(0)
-    page.export_button.click()
-
-    assert requested == [package.root]
+    assert edit_requests == [package.root]
+    assert export_requests == [package.root]
+    assert delete_requests == [package.root]
 
 
 def test_export_dialog_defaults_to_song_title_and_artist(
@@ -205,21 +165,26 @@ def test_export_dialog_defaults_to_song_title_and_artist(
     assert LibraryController._export_archive_name("歌/曲", "歌:手") == "歌_曲-歌_手.zip"
 
 
-def test_library_double_click_emits_edit_request(
+def test_library_double_click_emits_load_request_and_ignores_action_column(
     qtbot: QtBot,
     package_factory: Callable[[], Path],
 ) -> None:
     package = SongPackageValidator().validate(package_factory(), verify_media=False)
     page = LibraryPage()
     qtbot.addWidget(page)
-    requested: list[Path] = []
-    page.edit_requested.connect(requested.append)
+    load_requests: list[Path] = []
+    edit_requests: list[Path] = []
+    page.load_requested.connect(load_requests.append)
+    page.edit_requested.connect(edit_requests.append)
     page.show_scan_result(LibraryScanResult(songs=(package,), broken=()))
 
-    page.song_list.cellDoubleClicked.emit(0, 0)
+    page.song_list.cellDoubleClicked.emit(0, 6)
+    assert load_requests == []
 
-    assert requested == [package.root]
-    assert page.song_list.toolTip() == "双击歌曲可进入修改界面"
+    page.song_list.cellDoubleClicked.emit(0, 0)
+    assert load_requests == [package.root]
+    assert edit_requests == []
+    assert page.song_list.toolTip() == "双击歌曲可跳转到播放控制试听"
 
 
 def test_library_delete_requires_confirmation_and_permanently_removes_song(
@@ -239,7 +204,7 @@ def test_library_delete_requires_confirmation_and_permanently_removes_song(
         SettingsService(settings),
         parent=page,
     )
-    page.song_list.selectRow(0)
+    page.song_list.clearSelection()
     responses = [QDialog.DialogCode.Rejected, QDialog.DialogCode.Accepted]
     prompts: list[DestructiveConfirmationDialog] = []
 
@@ -283,34 +248,6 @@ def test_library_table_emits_selected_song_path(
     page._request_load()
 
     assert requested == [package.root]
-
-
-def test_library_can_add_multiple_selected_songs(
-    qtbot: QtBot,
-    package_factory: Callable[[], Path],
-) -> None:
-    package = SongPackageValidator().validate(package_factory(), verify_media=False)
-    second = package.__class__(
-        root=package.root.parent / "second",
-        config=package.config,
-        lyrics=package.lyrics,
-        warnings=package.warnings,
-    )
-    page = LibraryPage()
-    qtbot.addWidget(page)
-    requested: list[tuple[Path, ...]] = []
-    page.add_to_playlist_requested.connect(requested.append)
-    page.show_scan_result(LibraryScanResult(songs=(package, second), broken=()))
-
-    page.song_list.selectRow(0)
-    page.song_list.selectionModel().select(
-        page.song_list.model().index(1, 0),
-        page.song_list.selectionModel().SelectionFlag.Select
-        | page.song_list.selectionModel().SelectionFlag.Rows,
-    )
-    page._request_add_to_playlist()
-
-    assert requested == [(package.root, second.root)]
 
 
 def test_library_table_sorts_numeric_columns_by_value(

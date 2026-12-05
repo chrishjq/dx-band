@@ -67,6 +67,18 @@ class PlaylistService:
             return target
         return index
 
+    def move_to(self, source_index: int, target_index: int) -> int:
+        values = list(self.load())
+        if not 0 <= source_index < len(values):
+            return source_index
+        clamped_target = max(0, min(len(values) - 1, target_index))
+        if clamped_target == source_index:
+            return source_index
+        song_id = values.pop(source_index)
+        values.insert(clamped_target, song_id)
+        self._save(values)
+        return clamped_target
+
     def next_entry(
         self, current_index: int | None, available_ids: set[str]
     ) -> tuple[int, str] | None:

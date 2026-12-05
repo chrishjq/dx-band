@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPlainTextEdit
 from pytestqt.qtbot import QtBot
 
 from dxband.constants import TrackKind
+from dxband.services.lrclib_client import LrclibTrack
 from dxband.ui.controllers.creation_controller import CreationController
 from dxband.ui.pages.create_song_page import CreateSongPage
 from dxband.ui.pages.playback_page import PlaybackPage
@@ -615,3 +616,60 @@ def test_completed_package_prepares_creation_page_for_next_song(
     assert page.title_edit.text() == ""
     assert page.start_button.isEnabled()
     assert not page.cancel_button.isEnabled()
+
+
+def test_create_song_page_apply_lrclib_lrc_and_plain_modes(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    page = CreateSongPage(lrc_cache_dir=tmp_path)
+    qtbot.addWidget(page)
+    requests: list[object] = []
+    page.start_requested.connect(requests.append)
+    page.source_input.edit.setText("/tmp/晴天.mp3")
+    page.lyrics_text_input.setPlainText("旧的手动文本")
+
+    synced_track = LrclibTrack(
+        id=7976416,
+        track_name="晴天",
+        artist_name="周杰伦",
+        synced_lyrics="[00:29.30] 故事的小黄花",
+        plain_lyrics="故事的小黄花",
+    )
+    saved_lrc = page.apply_lrclib_track(synced_track)
+
+    assert saved_lrc is not None and saved_lrc.is_file()
+    assert page.lrc_input.path() == saved_lrc
+    assert page.lyrics_text_input.toPlainText() == ""
+    assert page.title_edit.text() == "晴天"
+    assert page.artist_edit.text() == "周杰伦"
+
+    page._request_start()
+    assert len(requests) == 1
+    assert requests[0]["lrc_path"] == saved_lrc  # type: ignore[index]
+    assert requests[0]["lyrics_text"] is None  # type: ignore[index]
+
+    plain_track = LrclibTrack(
+        id=100,
+        track_name="新歌",
+        artist_name="新歌手",
+        synced_lyrics="[00:01.00] 仅时间轴",
+        plain_lyrics="纯文本第一句\n纯文本第二句",
+    )
+    result = page.apply_lrclib_track(plain_track, prefer_plain=True)
+
+    assert result is None
+    assert page.lrc_input.path() is None
+    assert page.lyrics_text_input.toPlainText() == "纯文本第一句\n纯文本第二句"
+    assert page.title_edit.text() == "晴天"
+    assert page.artist_edit.text() == "周杰伦"
+
+
+def test_create_song_page_disables_lyrics_search_while_running(qtbot: QtBot) -> None:
+    page = CreateSongPage()
+    qtbot.addWidget(page)
+
+    assert page.search_lyrics_button.isEnabled()
+    page.set_running(True)
+    assert not page.search_lyrics_button.isEnabled()
+    page.set_running(False)
+    assert page.search_lyrics_button.isEnabled()

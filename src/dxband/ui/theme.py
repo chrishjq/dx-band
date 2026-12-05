@@ -242,7 +242,8 @@ QFrame#nowPlayingPanel {
     border: 1px solid #2e4e78;
 }
 
-QDialog#songEditDialog {
+QDialog#songEditDialog,
+QDialog#addToPlaylistDialog {
     background-color: #101319;
 }
 
@@ -461,45 +462,57 @@ QGroupBox::title {
 
 QPushButton {
     color: #dbe2ec;
-    background-color: #262c35;
-    border: 1px solid #3a424f;
+    background-color: #202630;
+    border: 1px solid #343d4b;
     border-radius: 6px;
     min-height: 20px;
-    padding: 7px 13px;
+    padding: 6px 12px;
     font-size: 13px;
     font-weight: 600;
 }
 
 QPushButton:hover {
     color: #ffffff;
-    background-color: #303844;
-    border-color: #536071;
+    background-color: #2a3240;
+    border-color: #4a576a;
 }
 
 QPushButton:pressed {
-    background-color: #1e242d;
+    background-color: #191e27;
+    border-color: #343d4b;
 }
 
 QPushButton:disabled {
     color: #59616d;
-    background-color: #1d2127;
-    border-color: #282d35;
+    background-color: #181c22;
+    border-color: #262b33;
 }
 
-QPushButton[role="primary"] {
+QPushButton[role="primary"],
+QPushButton[role="accent"] {
+    color: #eef5ff;
+    background-color: #21406b;
+    border-color: #3766a6;
+}
+
+QPushButton[role="primary"]:hover,
+QPushButton[role="accent"]:hover {
     color: #ffffff;
-    background-color: #327eea;
-    border-color: #4b94fb;
+    background-color: #2a5187;
+    border-color: #4c83cf;
 }
 
-QPushButton[role="primary"]:hover {
-    background-color: #438df2;
+QPushButton[role="primary"]:pressed,
+QPushButton[role="accent"]:pressed {
+    background-color: #1a3357;
+    border-color: #315c96;
 }
 
-QPushButton[role="primary"]:disabled {
+QPushButton[role="primary"]:disabled,
+QPushButton[role="accent"]:disabled {
     color: #59616d;
-    background-color: #1d2127;
-    border-color: #282d35;
+    background-color: #181c22;
+    border-color: #262b33;
 }
 
 QPushButton#libraryResourcesButton {
@@ -522,9 +535,26 @@ QPushButton#libraryResourcesButton:pressed {
 }
 
 QPushButton[role="danger"] {
-    color: #ffb8b8;
-    background-color: #352023;
-    border-color: #673238;
+    color: #f3a6a6;
+    background-color: #2b1a1d;
+    border-color: #5c2e34;
+}
+
+QPushButton[role="danger"]:hover {
+    color: #ffffff;
+    background-color: #402327;
+    border-color: #823f48;
+}
+
+QPushButton[role="danger"]:pressed {
+    background-color: #241518;
+    border-color: #5c2e34;
+}
+
+QPushButton[role="danger"]:disabled {
+    color: #59616d;
+    background-color: #181c22;
+    border-color: #262b33;
 }
 
 QPushButton[role="play"] {
@@ -546,17 +576,41 @@ QPushButton[role="transport"] {
 }
 
 QPushButton[role="tableAction"] {
-    color: #9fc4ff;
-    background-color: #1b2b42;
-    border-color: #315d96;
+    color: #dbe2ec;
+    background-color: #202630;
+    border-color: #343d4b;
     min-height: 16px;
-    padding: 1px 7px;
+    padding: 2px 8px;
 }
 
 QPushButton[role="tableAction"]:hover {
     color: #ffffff;
-    background-color: #254a78;
-    border-color: #4b94fb;
+    background-color: #2a3240;
+    border-color: #4a576a;
+}
+
+QPushButton[role="tableAction"]:pressed {
+    background-color: #191e27;
+    border-color: #343d4b;
+}
+
+QPushButton[role="tableActionDanger"] {
+    color: #f3a6a6;
+    background-color: #2b1a1d;
+    border-color: #5c2e34;
+    min-height: 16px;
+    padding: 2px 8px;
+}
+
+QPushButton[role="tableActionDanger"]:hover {
+    color: #ffffff;
+    background-color: #402327;
+    border-color: #823f48;
+}
+
+QPushButton[role="tableActionDanger"]:pressed {
+    background-color: #241518;
+    border-color: #5c2e34;
 }
 
 QPushButton[role="lock"] {

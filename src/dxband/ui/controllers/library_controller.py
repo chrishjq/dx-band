@@ -638,11 +638,11 @@ class LibraryController(QObject):
         if not isinstance(value, Path):
             return
         song_name = value.name
-        selected_item = self.page.song_list.item(self.page.song_list.currentRow(), 0)
-        if selected_item is not None:
-            selected_path = Path(str(selected_item.data(Qt.ItemDataRole.UserRole)))
-            if selected_path == value:
-                song_name = selected_item.text()
+        for row in range(self.page.song_list.rowCount()):
+            item = self.page.song_list.item(row, 0)
+            if item is not None and Path(str(item.data(Qt.ItemDataRole.UserRole))) == value:
+                song_name = item.text()
+                break
         dialog = DestructiveConfirmationDialog(
             title="删除歌曲",
             message=f"确定永久删除“{song_name}”吗？",

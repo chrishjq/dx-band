@@ -36,7 +36,8 @@ def test_language_changes_immediately_without_restart(
         window.settings_page.language_combo.findData("en")
     )
     assert service.load_language() == "en"
-    assert window.navigation.item(0).text() == "Playback"
+    assert window.navigation.item(0).text() == "Song Library"
+    assert window.navigation.item(1).text() == "Playback"
     assert window.brand_subtitle.text() == "Power by Siwen"
     assert window.playback_page.track_checks[TrackKind.VOCALS].label == "Vocals"
     assert window.playback_page.audience_output_button.label == "Audience"
@@ -56,7 +57,8 @@ def test_language_changes_immediately_without_restart(
         window.settings_page.language_combo.findData("zh")
     )
     assert service.load_language() == "zh"
-    assert window.navigation.item(0).text() == "播放控制"
+    assert window.navigation.item(0).text() == "歌曲库"
+    assert window.navigation.item(1).text() == "播放控制"
     assert window.brand_subtitle.text() == "大象乐队工作站"
     assert window.playback_page.track_checks[TrackKind.VOCALS].label == "人声"
     assert window.playback_page.audience_output_button.label == "观众"
@@ -72,8 +74,8 @@ def test_main_window_opens_playback_with_embedded_playlist(qtbot: QtBot) -> None
     assert window.navigation.count() == 3
     assert window.pages.count() == 4
     assert [window.navigation.item(index).text() for index in range(3)] == [
-        "播放控制",
         "歌曲库",
+        "播放控制",
         "设置",
     ]
     assert all(
@@ -84,7 +86,7 @@ def test_main_window_opens_playback_with_embedded_playlist(qtbot: QtBot) -> None
     assert "LOCAL AUDIO ENGINE" not in sidebar_text
     assert "DX STAGE M10" not in sidebar_text
 
-    assert window.pages.currentWidget() is window.playback_page
+    assert window.pages.currentWidget() is window.library_page
     assert window.navigation.currentRow() == 0
     assert window.playlist_page.parentWidget() is window.playback_page
     assert window.playlist_page.property("embedded") is True
@@ -121,10 +123,10 @@ def test_library_create_button_opens_creation_and_can_return(qtbot: QtBot) -> No
     window = MainWindow()
     qtbot.addWidget(window)
 
-    window.navigation.setCurrentRow(1)
+    window.navigation.setCurrentRow(0)
     window.library_page.create_button.click()
     assert window.pages.currentWidget() is window.create_song_page
-    assert window.navigation.currentRow() == 1
+    assert window.navigation.currentRow() == 0
 
     window.creation_controller.creation_active_changed.emit(True)
     assert window.library_page.create_button.text() == "查看创建进度"
@@ -132,7 +134,7 @@ def test_library_create_button_opens_creation_and_can_return(qtbot: QtBot) -> No
     assert window.pages.currentWidget() is window.library_page
     window.library_page.create_button.click()
     assert window.pages.currentWidget() is window.create_song_page
-    window.navigation.itemClicked.emit(window.navigation.item(1))
+    window.navigation.itemClicked.emit(window.navigation.item(0))
     assert window.pages.currentWidget() is window.library_page
 
     window.creation_controller.creation_active_changed.emit(False)
@@ -150,7 +152,7 @@ def test_created_song_opens_the_existing_song_editor(qtbot: QtBot) -> None:
     window.creation_controller.song_created.emit(created_path)
 
     assert window.pages.currentWidget() is window.library_page
-    assert window.navigation.currentRow() == 1
+    assert window.navigation.currentRow() == 0
     assert edit_requests == [created_path]
 
 
@@ -158,6 +160,7 @@ def test_space_toggles_playback_only_on_playback_page(qtbot: QtBot) -> None:
     window = MainWindow()
     qtbot.addWidget(window)
     window.show()
+    window.navigation.setCurrentRow(1)
     window.playback_page.play_button.setEnabled(True)
     requests: list[bool] = []
     window.playback_page.play_pause_requested.connect(lambda: requests.append(True))
@@ -168,11 +171,12 @@ def test_space_toggles_playback_only_on_playback_page(qtbot: QtBot) -> None:
     qtbot.keyClick(window, Qt.Key.Key_Space)
     assert requests == [True]
 
-    window.navigation.setCurrentRow(1)
+    window.navigation.setCurrentRow(0)
     qtbot.keyClick(window, Qt.Key.Key_Space)
     assert requests == [True]
 
-    window.navigation.setCurrentRow(0)
+    window.navigation.setCurrentRow(1)
+    window.playback_page.play_button.setEnabled(True)
     editor = QLineEdit(window.playback_page)
     editor.show()
     editor.setFocus()

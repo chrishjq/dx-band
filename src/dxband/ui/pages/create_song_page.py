@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -21,6 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from dxband.creation.input_validator import SUPPORTED_SOURCE_AUDIO_EXTENSIONS
+from dxband.services.lrclib_client import LrclibTrack, save_synced_lyrics_lrc
+from dxband.ui.dialogs.lyrics_search_dialog import LyricsSearchDialog
 from dxband.ui.public_messages import creation_error_message, public_message
 
 TERMINAL_PROGRESS_PATTERN = re.compile(r"(?P<percent>\d{1,3})%\|[^\r\n]*\|")
@@ -55,9 +59,15 @@ class CreateSongPage(QWidget):
     start_requested = Signal(object)
     cancel_requested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        lyrics_search_fn: Callable[[str], list[LrclibTrack]] | None = None,
+        lrc_cache_dir: Path | None = None,
+    ) -> None:
         super().__init__()
         self._running = False
+        self._lyrics_search_fn = lyrics_search_fn
+        self._lrc_cache_dir = lrc_cache_dir
         layout = QVBoxLayout(self)
         layout.setContentsMargins(34, 28, 34, 26)
         layout.setSpacing(13)
@@ -80,6 +90,18 @@ class CreateSongPage(QWidget):
         form.setVerticalSpacing(10)
         source_patterns = " ".join(f"*{suffix}" for suffix in SUPPORTED_SOURCE_AUDIO_EXTENSIONS)
         self.source_input = PathInput("选择源歌曲", f"音频文件 ({source_patterns})")
+        lyrics_search_row = QWidget(source_box)
+        lyrics_search_layout = QHBoxLayout(lyrics_search_row)
+        lyrics_search_layout.setContentsMargins(0, 0, 0, 0)
+        lyrics_search_layout.setSpacing(10)
+        self.search_lyrics_button = QPushButton("联网搜索歌词 (LRCLIB)…", lyrics_search_row)
+        self.search_lyrics_hint = QLabel(
+            "可联网搜索自动填入，或在下方手动导入 LRC / 输入文本",
+            lyrics_search_row,
+        )
+        self.search_lyrics_hint.setObjectName("mutedText")
+        lyrics_search_layout.addWidget(self.search_lyrics_button)
+        lyrics_search_layout.addWidget(self.search_lyrics_hint, 1)
         self.lrc_input = PathInput("选择歌词", "LRC 歌词 (*.lrc)")
         self.lyrics_text_input = QPlainTextEdit(self)
         self.lyrics_text_input.setPlaceholderText("每行输入一句歌词，无需时间戳")
@@ -92,6 +114,7 @@ class CreateSongPage(QWidget):
         self.language_combo.addItem("粤语", "yue")
         self.language_combo.addItem("英文", "en")
         form.addRow("源歌曲音频", self.source_input)
+        form.addRow("歌词获取", lyrics_search_row)
         form.addRow("LRC 歌词文件", self.lrc_input)
         form.addRow("或输入歌词文本", self.lyrics_text_input)
         form.addRow("歌曲名", self.title_edit)
@@ -125,6 +148,7 @@ class CreateSongPage(QWidget):
 
         self.start_button.clicked.connect(self._request_start)
         self.cancel_button.clicked.connect(self.cancel_requested)
+        self.search_lyrics_button.clicked.connect(self._open_lyrics_search)
         self.source_input.edit.textChanged.connect(self._source_changed)
         self.lrc_input.edit.textChanged.connect(self._sync_lyrics_source_controls)
         self.lyrics_text_input.textChanged.connect(self._sync_lyrics_source_controls)
@@ -168,9 +192,57 @@ class CreateSongPage(QWidget):
         self._running = running
         self.start_button.setEnabled(not running)
         self.cancel_button.setEnabled(running)
+        self.search_lyrics_button.setEnabled(not running)
         self.progress.setRange(0, 0 if running else 100)
         if not running and self.progress.value() < 100:
             self.progress.setValue(0)
+
+    def _open_lyrics_search(self) -> None:
+        query_parts = [self.title_edit.text().strip(), self.artist_edit.text().strip()]
+        initial_query = " ".join(part for part in query_parts if part)
+        dialog = LyricsSearchDialog(
+            initial_query=initial_query,
+            search_fn=self._lyrics_search_fn,
+            parent=self,
+        )
+        if initial_query:
+            dialog.start_search()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        track = dialog.selected_track()
+        if track is None:
+            return
+        try:
+            self.apply_lrclib_track(track, prefer_plain=dialog.prefer_plain_text())
+        except (OSError, ValueError) as exc:
+            self.show_error(str(exc))
+
+    def apply_lrclib_track(
+        self,
+        track: LrclibTrack,
+        *,
+        prefer_plain: bool = False,
+    ) -> Path | None:
+        """Apply a selected LRCLIB track into either the LRC path or plain-text box."""
+        saved_path: Path | None = None
+        display_title = track.track_name.strip() or "未知歌曲"
+        if track.has_synced_lyrics and not prefer_plain:
+            saved_path = save_synced_lyrics_lrc(track, cache_dir=self._lrc_cache_dir)
+            self.lyrics_text_input.clear()
+            self.lrc_input.edit.setText(str(saved_path))
+            self.set_stage(f"已从 LRCLIB 导入 LRC 歌词：{display_title}")
+        elif track.has_plain_lyrics and track.plain_lyrics is not None:
+            self.lrc_input.edit.clear()
+            self.lyrics_text_input.setPlainText(track.plain_lyrics.strip())
+            self.set_stage(f"已从 LRCLIB 导入纯文本歌词：{display_title}")
+        else:
+            raise ValueError("所选结果不包含可用歌词")
+
+        if not self.title_edit.text().strip() and track.track_name.strip():
+            self.title_edit.setText(track.track_name.strip())
+        if not self.artist_edit.text().strip() and track.artist_name.strip():
+            self.artist_edit.setText(track.artist_name.strip())
+        return saved_path
 
     def set_stage(self, message: str) -> None:
         self.stage_label.setText(f"阶段：{public_message(message, '正在处理歌曲')}")

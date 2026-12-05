@@ -1,11 +1,9 @@
 # SPDX-FileCopyrightText: 2026 DX Band
 # SPDX-License-Identifier: GPL-3.0-only
 
-from collections.abc import Iterable
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -47,13 +45,11 @@ class LibraryPage(QWidget):
     export_requested = Signal(object)
     search_changed = Signal(str)
     load_requested = Signal(object)
-    add_to_playlist_requested = Signal(object)
     edit_requested = Signal(object)
     delete_requested = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
-        self._playlist_song_ids: frozenset[str] = frozenset()
         layout = create_page_layout(self)
         add_page_header(
             layout,
@@ -97,14 +93,14 @@ class LibraryPage(QWidget):
                 "原KEY",
                 "BPM",
                 "创建日期",
-                "播放列表",
+                "操作",
             ]
         )
         self.song_list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.song_list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.song_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.song_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.song_list.setAlternatingRowColors(True)
-        self.song_list.setToolTip("双击歌曲可进入修改界面")
+        self.song_list.setToolTip("双击歌曲可跳转到播放控制试听")
         vertical_header = self.song_list.verticalHeader()
         vertical_header.setVisible(False)
         vertical_header.setDefaultSectionSize(42)
@@ -115,31 +111,12 @@ class LibraryPage(QWidget):
         for column in (2, 3, 4, 5):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        self.song_list.setColumnWidth(6, 112)
+        self.song_list.setColumnWidth(6, 248)
         header.setSortIndicator(5, Qt.SortOrder.DescendingOrder)
         self.song_list.setSortingEnabled(True)
-        self.song_list.cellDoubleClicked.connect(
-            lambda row, _column: self._request_edit_row(row)
-        )
+        self.song_list.cellDoubleClicked.connect(self._request_load_row)
         layout.addWidget(self.song_list, 1)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(BUTTON_ROW_SPACING)
-        self.add_button = self._create_action_button("添加到播放列表", "playlist-add.svg")
-        self.edit_button = self._create_action_button("修改", "edit.svg")
-        self.export_button = self._create_action_button("导出歌曲包", "upload.svg")
-        self.delete_button = self._create_action_button("删除", "delete.svg")
-        self.delete_button.setProperty("role", "danger")
-        self.add_button.clicked.connect(self._request_add_to_playlist)
-        self.edit_button.clicked.connect(self._request_edit)
-        self.export_button.clicked.connect(self._request_export)
-        self.delete_button.clicked.connect(self._request_delete)
-        actions.addWidget(self.add_button)
-        actions.addWidget(self.edit_button)
-        actions.addWidget(self.export_button)
-        actions.addWidget(self.delete_button)
-        actions.addStretch(1)
-        layout.addLayout(actions)
         self.status_label = QLabel("尚未扫描歌曲库", self)
         self.status_label.setObjectName("statusBar")
         layout.addWidget(self.status_label)
@@ -153,7 +130,6 @@ class LibraryPage(QWidget):
         for row, package in enumerate(result.songs):
             musical = package.config.musical
             duration = self._format_duration(package.config.duration_ms)
-            in_playlist = package.config.song_id in self._playlist_song_ids
             values = (
                 (package.config.title, f"0{package.config.title.casefold()}"),
                 (
@@ -173,7 +149,7 @@ class LibraryPage(QWidget):
                     package.config.created_at.strftime("%Y.%m.%d %H:%M:%S"),
                     f"0{int(package.config.created_at.timestamp() * 1_000_000):020d}",
                 ),
-                ("已加入" if in_playlist else "未加入", "0" if in_playlist else "1"),
+                ("", ""),
             )
             for column, (value, sort_key) in enumerate(values):
                 item = SortableTableWidgetItem(value, sort_key)
@@ -187,99 +163,68 @@ class LibraryPage(QWidget):
                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
                     )
                 elif column == 6:
-                    item.setData(Qt.ItemDataRole.UserRole, package.config.song_id)
+                    item.setData(Qt.ItemDataRole.UserRole, str(package.root))
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.song_list.setItem(row, column, item)
                 if column == 6:
-                    self._sync_playlist_cell(row, item, in_playlist)
+                    self.song_list.setCellWidget(
+                        row,
+                        column,
+                        self._create_row_actions_widget(package.root, package.config.title),
+                    )
         self.song_list.setSortingEnabled(True)
         self.song_list.sortItems(sort_column, sort_order)
         self.status_label.setText(
             f"可播放歌曲：{len(result.songs)}；损坏或不完整歌曲包：{len(result.broken)}"
         )
 
-    def set_playlist_song_ids(self, song_ids: Iterable[str]) -> None:
-        self._playlist_song_ids = frozenset(song_ids)
-        header = self.song_list.horizontalHeader()
-        sort_column = header.sortIndicatorSection()
-        sort_order = header.sortIndicatorOrder()
-        self.song_list.setSortingEnabled(False)
-        for row in range(self.song_list.rowCount()):
-            item = self.song_list.item(row, 6)
-            if not isinstance(item, SortableTableWidgetItem):
-                continue
-            song_id = item.data(Qt.ItemDataRole.UserRole)
-            self._sync_playlist_cell(
-                row,
-                item,
-                isinstance(song_id, str) and song_id in self._playlist_song_ids,
-            )
-        self.song_list.setSortingEnabled(True)
-        self.song_list.sortItems(sort_column, sort_order)
-
-    @staticmethod
-    def _apply_playlist_status(
-        item: SortableTableWidgetItem,
-        in_playlist: bool,
-    ) -> None:
-        item.setText("已加入" if in_playlist else "未加入")
-        item.sort_key = "0" if in_playlist else "1"
-        item.setForeground(QBrush(QColor("#4fd18b" if in_playlist else "#687383")))
-
-    def _sync_playlist_cell(
-        self,
-        row: int,
-        item: SortableTableWidgetItem,
-        in_playlist: bool,
-    ) -> None:
-        self._apply_playlist_status(item, in_playlist)
-        existing = self.song_list.cellWidget(row, 6)
-        if existing is not None:
-            self.song_list.removeCellWidget(row, 6)
-            existing.deleteLater()
-        if in_playlist:
-            return
-        path_item = self.song_list.item(row, 0)
-        if path_item is None:
-            return
-        path = Path(str(path_item.data(Qt.ItemDataRole.UserRole)))
+    def _create_row_actions_widget(self, path: Path, title: str) -> QWidget:
         cell = QWidget(self.song_list)
-        cell.setObjectName("libraryPlaylistActionCell")
+        cell.setObjectName("libraryActionCell")
         cell_layout = QHBoxLayout(cell)
         cell_layout.setContentsMargins(4, 1, 4, 1)
-        cell_layout.setSpacing(0)
-        button = QPushButton("加入", cell)
-        button.setObjectName("libraryRowAddButton")
-        button.setProperty("role", "tableAction")
-        set_button_icon(button, "playlist-add.svg", QSize(15, 15))
-        button.setAccessibleName(f"将{path_item.text()}加入播放列表")
-        button.setToolTip(f"将《{path_item.text()}》加入播放列表")
-        button.clicked.connect(
-            lambda _checked=False, selected=path: self.add_to_playlist_requested.emit(
-                (selected,)
-            )
+        cell_layout.setSpacing(6)
+
+        edit_button = QPushButton("编辑", cell)
+        edit_button.setObjectName("libraryRowEditButton")
+        edit_button.setProperty("role", "tableAction")
+        set_button_icon(edit_button, "edit.svg", QSize(14, 14))
+        edit_button.setAccessibleName(f"编辑{title}")
+        edit_button.setToolTip(f"编辑《{title}》")
+        edit_button.clicked.connect(
+            lambda _checked=False, selected=path: self.edit_requested.emit(selected)
         )
-        cell_layout.addWidget(button, 0, Qt.AlignmentFlag.AlignCenter)
-        self.song_list.setCellWidget(row, 6, cell)
+
+        export_button = QPushButton("导出", cell)
+        export_button.setObjectName("libraryRowExportButton")
+        export_button.setProperty("role", "tableAction")
+        set_button_icon(export_button, "upload.svg", QSize(14, 14))
+        export_button.setAccessibleName(f"导出{title}")
+        export_button.setToolTip(f"导出《{title}》")
+        export_button.clicked.connect(
+            lambda _checked=False, selected=path: self.export_requested.emit(selected)
+        )
+
+        delete_button = QPushButton("删除", cell)
+        delete_button.setObjectName("libraryRowDeleteButton")
+        delete_button.setProperty("role", "tableActionDanger")
+        set_button_icon(delete_button, "delete.svg", QSize(14, 14))
+        delete_button.setAccessibleName(f"删除{title}")
+        delete_button.setToolTip(f"删除《{title}》")
+        delete_button.clicked.connect(
+            lambda _checked=False, selected=path: self.delete_requested.emit(selected)
+        )
+
+        cell_layout.addWidget(edit_button)
+        cell_layout.addWidget(export_button)
+        cell_layout.addWidget(delete_button)
+        return cell
 
     def show_error(self, message: str) -> None:
         self.status_label.setText(f"错误：{public_message(message, '操作失败，请重试')}")
 
     def set_creation_active(self, active: bool) -> None:
         self.create_button.setText("查看创建进度" if active else "创建歌曲")
-
-    def _create_action_button(self, text: str, icon_name: str) -> QPushButton:
-        button = QPushButton(text, self)
-        set_button_icon(button, icon_name)
-        return button
-
-    def _selected_path(self) -> Path | None:
-        row = self.song_list.currentRow()
-        item = self.song_list.item(row, 0) if row >= 0 else None
-        if item is None:
-            self.status_label.setText("请先选择歌曲")
-            return None
-        return Path(str(item.data(Qt.ItemDataRole.UserRole)))
 
     @staticmethod
     def _format_duration(duration_ms: int) -> str:
@@ -288,39 +233,13 @@ class LibraryPage(QWidget):
         return f"{minutes:02d}:{seconds:02d}"
 
     def _request_load(self) -> None:
-        path = self._selected_path()
-        if path is not None:
-            self.load_requested.emit(path)
+        row = self.song_list.currentRow()
+        if row >= 0:
+            self._request_load_row(row, 0)
 
-    def _request_edit_row(self, row: int) -> None:
+    def _request_load_row(self, row: int, column: int) -> None:
+        if column == 6:
+            return
         item = self.song_list.item(row, 0)
         if item is not None:
-            self.edit_requested.emit(Path(str(item.data(Qt.ItemDataRole.UserRole))))
-
-    def _request_add_to_playlist(self) -> None:
-        paths: list[Path] = []
-        for index in sorted(
-            self.song_list.selectionModel().selectedRows(), key=lambda value: value.row()
-        ):
-            item = self.song_list.item(index.row(), 0)
-            if item is not None:
-                paths.append(Path(str(item.data(Qt.ItemDataRole.UserRole))))
-        if paths:
-            self.add_to_playlist_requested.emit(tuple(paths))
-        else:
-            self.status_label.setText("请先选择要加入播放列表的歌曲")
-
-    def _request_delete(self) -> None:
-        path = self._selected_path()
-        if path is not None:
-            self.delete_requested.emit(path)
-
-    def _request_export(self) -> None:
-        path = self._selected_path()
-        if path is not None:
-            self.export_requested.emit(path)
-
-    def _request_edit(self) -> None:
-        path = self._selected_path()
-        if path is not None:
-            self.edit_requested.emit(path)
+            self.load_requested.emit(Path(str(item.data(Qt.ItemDataRole.UserRole))))
