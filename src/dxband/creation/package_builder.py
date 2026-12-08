@@ -77,11 +77,17 @@ class PackageBuilder:
         lyrics = LyricsDocument.model_validate_json(
             job.lyrics_confirmed_path.read_bytes(), strict=True
         )
+        rhythm_stem_paths = [
+            (kind.value, package_ready / TRACK_FILENAMES[kind])
+            for kind in (TrackKind.DRUMS, TrackKind.BASS, TrackKind.PIANO, TrackKind.GUITAR)
+            if (package_ready / TRACK_FILENAMES[kind]).is_file()
+        ]
         analysis = assemble_song_analysis(
             job.score_output_dir, job.solo_score_output_dir,
             job.beat_output_dir / "beat_this.json", lyrics, job.duration_ms,
             asr_output=job.asr_output_path, source_sha256=job.original_source_sha256,
             corrected_lyrics=lyrics,
+            rhythm_stem_paths=rhythm_stem_paths,
         )
         score = analysis.score
         aligned_lyrics, aligned_melody = analysis.lyrics, analysis.melody

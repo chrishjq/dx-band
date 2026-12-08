@@ -520,10 +520,19 @@ class LibraryController(QObject):
                 )
             else:
                 reference = LrcCtcAligner(language=language).align_document(reference, vocals)
+            rhythm_stem_paths = [
+                (
+                    kind.value,
+                    resolve_package_path(package.root, package.config.audio.tracks[kind].file),
+                )
+                for kind in (TrackKind.DRUMS, TrackKind.BASS, TrackKind.PIANO, TrackKind.GUITAR)
+                if kind in package.config.audio.tracks
+            ]
             return assemble_song_analysis(
                 score_output, solo_output, beat_output / "beat_this.json",
                 reference, package.config.duration_ms, asr_output=asr_output,
                 drums_path=drums_path, bass_path=bass_path,
+                rhythm_stem_paths=rhythm_stem_paths,
             )
 
     def _reanalyze_music_in_background(

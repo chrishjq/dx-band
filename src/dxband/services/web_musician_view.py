@@ -729,7 +729,7 @@ def _apply_melody_bars(
                     and active not in chord_cells[index]
                 ):
                     chord_cells[index].insert(0, active)
-            if not chord_cells[index] and document.chords:
+            if not chord_segments and not chord_cells[index] and document.chords:
                 beat_start = beat["at_ms"]
                 beat_end = (
                     score_times[index + 1]
@@ -743,6 +743,27 @@ def _apply_melody_bars(
             labels = _labels_by_mode(chord_cells[index], beat_key)
             beat["chords"] = _selected_labels(chord_cells[index], beat_key, chord_mode)
             beat["chord_modes"] = labels
+        for row in score_rows:
+            last_chord: str | None = None
+            for beat in row["beats"]:
+                chords_list = list(beat.get("chords", []))
+                if not chords_list:
+                    continue
+                keep_indices: list[int] = []
+                for idx, chord_label in enumerate(chords_list):
+                    if chord_label != last_chord:
+                        keep_indices.append(idx)
+                        last_chord = chord_label
+                if len(keep_indices) != len(chords_list):
+                    beat["chords"] = [chords_list[idx] for idx in keep_indices]
+                    beat["chord_modes"] = {
+                        mode: [
+                            values[idx]
+                            for idx in keep_indices
+                            if idx < len(values)
+                        ]
+                        for mode, values in beat["chord_modes"].items()
+                    }
     lyric_items: list[list[tuple[int, int, str, int | None, int]]] = [[] for _ in score_beats]
     placed_sources: set[tuple[str, int]] = set()
     original_sources = {

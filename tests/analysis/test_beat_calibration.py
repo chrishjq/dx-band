@@ -13,6 +13,7 @@ from dxband.analysis.beat_calibration import (
     adjust_existing_beat_grid,
     auto_analyze_beats_from_stems,
     rebar_melody_document,
+    refine_beats_with_stems_if_needed,
     select_best_downbeat_offset,
 )
 from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyNote
@@ -145,6 +146,79 @@ def test_subdivision_preserves_macro_beat_downbeats_against_stale_chords() -> No
     )
     assert offset == 0
     assert tripled.downbeat_times_ms == (1000, 2000, 3000, 4000)
+
+
+def test_refine_beats_with_stems_replaces_broken_grid_and_keeps_accurate_grid(
+    tmp_path: Path,
+) -> None:
+    drums_wav = tmp_path / "drums.wav"
+    _write_pulse_wav(drums_wav, bpm=60.0, duration_s=12.0)
+
+    # 1) 90 BPM (3:2 wrong tempo) should be replaced with ~60 BPM
+    broken_90 = [500 + i * 667 for i in range(16)]
+    refined_90 = refine_beats_with_stems_if_needed(
+        broken_90, 12_000, [("drums", drums_wav)], beats_per_bar=4
+    )
+    assert refined_90 is not None
+    assert 58 <= refined_90.bpm <= 62
+
+    # 2) Anti-phase (+500ms) 60 BPM should be replaced
+    anti_phase = [1000 + i * 1000 for i in range(11)]
+    refined_anti = refine_beats_with_stems_if_needed(
+        anti_phase, 12_000, [("drums", drums_wav)], beats_per_bar=4
+    )
+    assert refined_anti is not None
+    assert 58 <= refined_anti.bpm <= 62
+
+    # 3) Accurate on-beat 60 BPM grid should be preserved (returns None)
+    accurate = [500 + i * 1000 for i in range(11)]
+    assert (
+        refine_beats_with_stems_if_needed(
+            accurate, 12_000, [("drums", drums_wav)], beats_per_bar=4
+        )
+        is None
+    )
+
+
+def test_auto_analyze_beats_prefers_true_tempo_on_eighth_note_strumming(
+    tmp_path: Path,
+) -> None:
+    sr = 22050
+    duration_s = 16.0
+    total = int(sr * duration_s)
+    audio = np.zeros(total, dtype=np.float32)
+    click_len = int(0.025 * sr)
+    t = np.arange(click_len, dtype=np.float32) / sr
+    click = np.sin(2.0 * np.pi * 220.0 * t) * np.exp(-t * 80.0)
+    beat_period_s = 60.0 / 112.0
+    eighth_period_s = beat_period_s / 2.0
+    idx = 0
+    while True:
+        start = round((0.4 + idx * eighth_period_s) * sr)
+        if start + click_len >= total:
+            break
+        amp = 0.9 if idx % 2 == 0 else 0.65
+        audio[start : start + click_len] += amp * click
+        idx += 1
+    wav_path = tmp_path / "guitar.wav"
+    pcm = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+    cal = auto_analyze_beats_from_stems(
+        [("guitar", wav_path)], duration_ms=16_000, beats_per_bar=4
+    )
+    assert 110 <= cal.bpm <= 114
+    accurate_112 = [round(400 + k * (60_000.0 / 112.0)) for k in range(28)]
+    assert (
+        refine_beats_with_stems_if_needed(
+            accurate_112, 16_000, [("guitar", wav_path)], beats_per_bar=4
+        )
+        is None
+    )
 
 
 def test_select_best_downbeat_offset_prefers_chord_and_accent_alignment() -> None:

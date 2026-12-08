@@ -1231,3 +1231,42 @@ def test_web_musician_view_attaches_aligned_drum_and_bass_events(
     assert beats[1]["bass_jianpu_events"][0]["duration_16ths"] == 2
     assert beats[1]["bass_jianpu_events"][1]["midi"] == 33
     assert beats[2]["bass_rest"] is True
+
+
+def test_rebarred_score_without_16ths_deduplicates_adjacent_chords_in_bar(
+    package_factory: object,
+) -> None:
+    assert callable(package_factory)
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    melody = MelodyDocument(
+        tonic_midi=60,
+        coverage_end_ms=4000,
+        notes=[MelodyNote(start_ms=0, end_ms=500, midi=60, source="vocals")],
+        chords=[
+            MelodyChord(at_ms=20, chord="C:maj"),
+            MelodyChord(at_ms=450, chord="C:maj"),
+            MelodyChord(at_ms=1020, chord="F:maj"),
+            MelodyChord(at_ms=1450, chord="F:maj"),
+        ],
+        bars=[
+            MelodyBar(
+                start_ms=0,
+                end_ms=2000,
+                beat_times_ms=[0, 500, 1000, 1500],
+            )
+        ],
+    )
+    chords = ChordTimeline(
+        segments=[
+            ChordSegment(start_ms=0, end_ms=500, chord="C:maj"),
+            ChordSegment(start_ms=500, end_ms=1000, chord="C:maj"),
+            ChordSegment(start_ms=1000, end_ms=1500, chord="F:maj"),
+            ChordSegment(start_ms=1500, end_ms=2000, chord="F:maj"),
+        ]
+    )
+    package = replace(package, melody=melody, chords=chords)
+
+    payload = build_web_musician_song(package, "degree")
+    bar_beats = payload["rows"][0]["beats"]
+    assert [beat["chords"] for beat in bar_beats] == [["1"], [], ["4"], []]
+    assert [beat["chord_modes"]["chord"] for beat in bar_beats] == [["C"], [], ["F"], []]

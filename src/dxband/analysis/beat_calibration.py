@@ -238,16 +238,29 @@ def adjust_existing_beat_grid(
     )
 
 
+def _interval_cv(beats_ms: Sequence[int]) -> float:
+    if len(beats_ms) < 3:
+        return 0.0
+    diffs = np.diff(np.array(beats_ms, dtype=float))
+    med = float(np.median(diffs))
+    if med <= 0.0:
+        return 1.0
+    return float(np.std(diffs) / med)
+
+
 def _score_beats_against_envelope(
     beats_ms: Sequence[int],
     env: np.ndarray,
     sample_rate: int,
     hop_length: int,
+    *,
+    raw_cv: float | None = None,
 ) -> float:
     if len(beats_ms) < 4 or env.size == 0:
         return float("-inf")
     scale = sample_rate / (1000.0 * hop_length)
     env_len = int(env.size)
+    env_mean = float(np.mean(env)) + 1e-6
 
     on_vals: list[float] = []
     for beat_ms in beats_ms:
@@ -256,17 +269,24 @@ def _score_beats_against_envelope(
         hi = min(env_len, center + 4)
         on_vals.append(float(np.max(env[lo:hi])))
 
-    off_vals: list[float] = []
-    for left, right in pairwise(beats_ms):
-        mid_ms = (left + right) / 2.0
-        center = max(0, min(env_len - 1, round(mid_ms * scale)))
-        lo = max(0, center - 3)
-        hi = min(env_len, center + 4)
-        off_vals.append(float(np.max(env[lo:hi])))
-
-    if not on_vals or not off_vals:
+    if not on_vals:
         return float("-inf")
-    return (sum(on_vals) / len(on_vals)) - (sum(off_vals) / len(off_vals))
+    on_ratio = (sum(on_vals) / len(on_vals)) / env_mean
+
+    diffs = [right - left for left, right in pairwise(beats_ms) if right > left]
+    if not diffs:
+        return float("-inf")
+    lag = max(1, round(float(median(diffs)) * scale))
+    if lag < env_len:
+        a = env[:-lag]
+        b = env[lag:]
+        ac = max(0.0, min(1.0, float(np.dot(a, b) / (np.dot(a, a) + 1e-6))))
+    else:
+        ac = 0.0
+
+    cv = _interval_cv(beats_ms) if raw_cv is None else raw_cv
+    stability = max(0.5, 1.0 - 5.0 * cv)
+    return on_ratio * (0.5 + ac) * stability
 
 
 def _smooth_beats_locally(
@@ -386,14 +406,14 @@ def _compute_downbeat_weights(
     return tuple(weights)
 
 
-def auto_analyze_beats_from_stems(
+def _analyze_stems_with_envelope(
     stem_paths: Sequence[tuple[str, Path]],
     duration_ms: int,
     *,
     beats_per_bar: int = 4,
     chord_change_ms: Sequence[int] = (),
-) -> BeatGridCalibration:
-    """Automatically track, smooth, and score beat candidates from rhythm stems."""
+) -> tuple[BeatGridCalibration, np.ndarray, int, int]:
+    """Track, smooth, and score beat candidates from stems, returning the onset envelope."""
     meter = max(1, min(12, beats_per_bar))
     sample_rate = 22050
     hop_length = 256
@@ -469,6 +489,7 @@ def auto_analyze_beats_from_stems(
                 beat_frames, sr=sample_rate, hop_length=hop_length
             )
         ]
+        raw_cv = _interval_cv(raw_beats_ms)
         candidate = _smooth_beats_locally(
             raw_beats_ms,
             env,
@@ -479,7 +500,9 @@ def auto_analyze_beats_from_stems(
         )
         if len(candidate) < 4:
             continue
-        score = _score_beats_against_envelope(candidate, env, sample_rate, hop_length)
+        score = _score_beats_against_envelope(
+            candidate, env, sample_rate, hop_length, raw_cv=raw_cv
+        )
         if score > best_score:
             best_score = score
             best_beats = candidate
@@ -502,13 +525,60 @@ def auto_analyze_beats_from_stems(
     )
     bpm = _clamp_bpm(estimate_bpm_from_beats(best_beats))
     downbeats = build_downbeats(best_beats, meter, offset)
-    return BeatGridCalibration(
+    calibration = BeatGridCalibration(
         bpm=bpm,
         beats_per_bar=meter,
         beat_times_ms=best_beats,
         downbeat_times_ms=downbeats,
         beat_weights=beat_weights,
     )
+    return calibration, env, sample_rate, hop_length
+
+
+def auto_analyze_beats_from_stems(
+    stem_paths: Sequence[tuple[str, Path]],
+    duration_ms: int,
+    *,
+    beats_per_bar: int = 4,
+    chord_change_ms: Sequence[int] = (),
+) -> BeatGridCalibration:
+    """Automatically track, smooth, and score beat candidates from rhythm stems."""
+    calibration, _, _, _ = _analyze_stems_with_envelope(
+        stem_paths,
+        duration_ms,
+        beats_per_bar=beats_per_bar,
+        chord_change_ms=chord_change_ms,
+    )
+    return calibration
+
+
+def refine_beats_with_stems_if_needed(
+    existing_beats_ms: Sequence[int],
+    duration_ms: int,
+    stem_paths: Sequence[tuple[str, Path]],
+    *,
+    beats_per_bar: int = 4,
+) -> BeatGridCalibration | None:
+    """Return a stem-calibrated beat grid only when the existing grid is clearly off."""
+    candidate, env, sample_rate, hop_length = _analyze_stems_with_envelope(
+        stem_paths,
+        duration_ms,
+        beats_per_bar=beats_per_bar,
+        chord_change_ms=(),
+    )
+    candidate_score = _score_beats_against_envelope(
+        candidate.beat_times_ms, env, sample_rate, hop_length
+    )
+    if candidate_score <= 1.0:
+        return None
+    if len(existing_beats_ms) < 4:
+        return candidate
+    existing_score = _score_beats_against_envelope(
+        existing_beats_ms, env, sample_rate, hop_length
+    )
+    if existing_score <= 1.0 or candidate_score >= existing_score * 1.5:
+        return candidate
+    return None
 
 
 def rebar_melody_document(

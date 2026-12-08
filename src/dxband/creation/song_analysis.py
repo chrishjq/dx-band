@@ -6,10 +6,15 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from dxband.analysis.bass_score import analyze_bass_stem
+from dxband.analysis.beat_calibration import (
+    rebar_melody_document,
+    refine_beats_with_stems_if_needed,
+)
 from dxband.analysis.beat_led_score import (
     apply_repeated_phrase_pitch_consensus,
     filter_vocal_glitches,
@@ -73,6 +78,7 @@ def assemble_song_analysis(
     corrected_lyrics: LyricsDocument | None = None,
     drums_path: Path | None = None,
     bass_path: Path | None = None,
+    rhythm_stem_paths: Sequence[tuple[str, Path]] = (),
 ) -> SongAnalysis:
     score = read_beat_led_analysis(
         score_output, beat_output, duration_ms, source_sha256,
@@ -87,6 +93,29 @@ def assemble_song_analysis(
     melody, _ = filter_vocal_glitches(melody, score.original_key)
     melody, _ = apply_repeated_phrase_pitch_consensus(melody, lyrics, score.original_key)
     refined_melody = refine_vocal_notation(melody, lyrics)
+    if any(path.is_file() for _, path in rhythm_stem_paths):
+        try:
+            calibrated = refine_beats_with_stems_if_needed(
+                score.beat_times_ms,
+                duration_ms,
+                rhythm_stem_paths,
+                beats_per_bar=score.beats_per_bar or 4,
+            )
+        except Exception:
+            calibrated = None
+        if calibrated is not None:
+            refined_melody = (
+                rebar_melody_document(refined_melody, calibrated, duration_ms)
+                or refined_melody
+            )
+            score = replace(
+                score,
+                bpm=calibrated.bpm,
+                beat_times_ms=list(calibrated.beat_times_ms),
+                downbeat_times_ms=list(calibrated.downbeat_times_ms),
+                beats_per_bar=calibrated.beats_per_bar,
+                melody=refined_melody,
+            )
     drums: DrumScoreDocument | None = None
     bass: BassScoreDocument | None = None
     if drums_path is not None or bass_path is not None:
