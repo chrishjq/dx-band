@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 import math
+from typing import ClassVar
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QFont
@@ -9,12 +10,13 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QFormLayout,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -31,7 +33,11 @@ from dxband.ui.public_messages import public_message
 from dxband.ui.screen import ScreenDescriptor
 from dxband.ui.services.audience_font_library import AudienceFontResource
 from dxband.ui.services.background_video_library import BackgroundVideoResource
-from dxband.ui.services.settings_service import BackgroundVideoSettings
+from dxband.ui.services.settings_service import (
+    METRONOME_MODES,
+    BackgroundVideoSettings,
+    MetronomeMode,
+)
 from dxband.ui.widgets.output_screen_button import OutputScreenButton
 from dxband.ui.widgets.parameter_spin_box import ParameterSpinBox, PlaybackBpmSpinBox
 from dxband.ui.widgets.screen_selector import ScreenSelector
@@ -47,6 +53,7 @@ TRACK_NAMES: dict[TrackKind, str] = {
     TrackKind.OTHER: "其他",
 }
 RANDOM_BACKGROUND_ID = "__random__"
+OUTPUT_CONTROL_ROW_HEIGHT = 34
 
 
 class PlaybackPage(QWidget):
@@ -68,7 +75,7 @@ class PlaybackPage(QWidget):
     musician_font_size_changed = Signal(int)
     offsets_changed = Signal(int, int)
     subtitle_font_sizes_changed = Signal(int, int)
-    beat_prompt_sound_changed = Signal(bool)
+    metronome_mode_changed = Signal(str)
     singer_display_options_changed = Signal(bool, bool)
     musician_beat_lights_changed = Signal(bool)
     web_musician_toggled = Signal(bool)
@@ -82,6 +89,7 @@ class PlaybackPage(QWidget):
         super().__init__()
         self._duration_ms = 0
         self._original_bpm = 0
+        self._metronome_mode: MetronomeMode = "off"
         if playlist_panel is None:
             layout = create_page_layout(self)
         else:
@@ -289,10 +297,14 @@ class PlaybackPage(QWidget):
         self.audience_selector = ScreenSelector()
         self.singer_selector = ScreenSelector()
         self.musician_selector = ScreenSelector()
+        for selector in (self.audience_selector, self.singer_selector, self.musician_selector):
+            self._configure_output_combo(selector)
         self.audience_offset = self._create_offset_spin()
         self.singer_offset = self._create_offset_spin()
         self.singer_offset.setValue(150)
         self.musician_offset = self._create_offset_spin()
+        for spin in (self.audience_offset, self.singer_offset, self.musician_offset):
+            spin.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
 
         channels = QHBoxLayout()
         channels.setContentsMargins(0, 3, 0, 0)
@@ -300,31 +312,35 @@ class PlaybackPage(QWidget):
         audience_panel = QWidget(outputs_box)
         audience_layout = QVBoxLayout(audience_panel)
         audience_layout.setContentsMargins(0, 0, 0, 0)
-        audience_layout.setSpacing(7)
+        audience_layout.setSpacing(6)
         self.audience_output_button = OutputScreenButton("观众", "#3d8bfd", audience_panel)
         audience_layout.addWidget(self.audience_output_button)
-        audience_form = QFormLayout()
-        audience_form.setContentsMargins(0, 0, 0, 0)
-        audience_form.setSpacing(6)
+        audience_grid = self._create_output_grid()
         self.audience_screen_label = self._create_parameter_label("显示器", audience_panel)
         self.audience_offset_label = self._create_parameter_label("补偿", audience_panel)
         self.audience_font_size_label = self._create_parameter_label("字号", audience_panel)
-        audience_form.addRow(self.audience_screen_label, self.audience_selector)
-        audience_form.addRow(self.audience_offset_label, self.audience_offset)
+        audience_grid.addWidget(self.audience_screen_label, 0, 0)
+        audience_grid.addWidget(self.audience_selector, 0, 1)
+        audience_grid.addWidget(self.audience_offset_label, 1, 0)
+        audience_grid.addWidget(self.audience_offset, 1, 1)
         self.audience_font_size = self._create_font_size_spin(36, None, 72)
-        audience_form.addRow(self.audience_font_size_label, self.audience_font_size)
+        self.audience_font_size.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
+        audience_grid.addWidget(self.audience_font_size_label, 2, 0)
+        audience_grid.addWidget(self.audience_font_size, 2, 1)
         self.audience_background_combo = QComboBox(audience_panel)
         self.audience_background_combo.addItem("随机模式", RANDOM_BACKGROUND_ID)
-        audience_form.addRow(
-            self._create_parameter_label("播放策略", audience_panel),
-            self.audience_background_combo,
+        self._configure_output_combo(self.audience_background_combo)
+        audience_grid.addWidget(
+            self._create_parameter_label("播放策略", audience_panel), 3, 0
         )
+        audience_grid.addWidget(self.audience_background_combo, 3, 1)
         self.audience_font_combo = QComboBox(audience_panel)
-        audience_form.addRow(
-            self._create_parameter_label("字幕字体", audience_panel),
-            self.audience_font_combo,
+        self._configure_output_combo(self.audience_font_combo)
+        audience_grid.addWidget(
+            self._create_parameter_label("字幕字体", audience_panel), 4, 0
         )
-        audience_layout.addLayout(audience_form)
+        audience_grid.addWidget(self.audience_font_combo, 4, 1)
+        audience_layout.addLayout(audience_grid)
         audience_layout.addStretch(1)
         channels.addWidget(audience_panel, 1)
 
@@ -337,41 +353,55 @@ class PlaybackPage(QWidget):
         singer_panel = QWidget(outputs_box)
         singer_layout = QVBoxLayout(singer_panel)
         singer_layout.setContentsMargins(0, 0, 0, 0)
-        singer_layout.setSpacing(7)
+        singer_layout.setSpacing(6)
         self.singer_output_button = OutputScreenButton("歌手", "#43cbb4", singer_panel)
         singer_layout.addWidget(self.singer_output_button)
-        singer_form = QFormLayout()
-        singer_form.setContentsMargins(0, 0, 0, 0)
-        singer_form.setSpacing(6)
+        singer_grid = self._create_output_grid()
         self.singer_screen_label = self._create_parameter_label("显示器", singer_panel)
         self.singer_offset_label = self._create_parameter_label("补偿", singer_panel)
         self.singer_font_size_label = self._create_parameter_label("字号", singer_panel)
-        singer_form.addRow(self.singer_screen_label, self.singer_selector)
-        singer_form.addRow(self.singer_offset_label, self.singer_offset)
+        singer_grid.addWidget(self.singer_screen_label, 0, 0)
+        singer_grid.addWidget(self.singer_selector, 0, 1)
+        singer_grid.addWidget(self.singer_offset_label, 1, 0)
+        singer_grid.addWidget(self.singer_offset, 1, 1)
         self.singer_font_size = self._create_font_size_spin(24, None, 42)
-        singer_form.addRow(self.singer_font_size_label, self.singer_font_size)
-        singer_layout.addLayout(singer_form)
+        self.singer_font_size.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
+        singer_grid.addWidget(self.singer_font_size_label, 2, 0)
+        singer_grid.addWidget(self.singer_font_size, 2, 1)
         self.singer_beat_lights_checkbox = QCheckBox("显示拍子灯", singer_panel)
         self.singer_music_info_checkbox = QCheckBox("显示歌曲信息", singer_panel)
         self.singer_beat_lights_checkbox.setChecked(False)
         self.singer_beat_lights_checkbox.hide()
         self.singer_music_info_checkbox.setChecked(True)
-        singer_layout.addWidget(self.singer_music_info_checkbox)
+        self.singer_music_info_row = QWidget(singer_panel)
+        self.singer_music_info_row.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
+        singer_music_info_layout = QHBoxLayout(self.singer_music_info_row)
+        singer_music_info_layout.setContentsMargins(0, 0, 0, 0)
+        singer_music_info_layout.setSpacing(0)
+        singer_music_info_layout.addWidget(
+            self.singer_music_info_checkbox,
+            0,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+        singer_grid.addWidget(self.singer_music_info_row, 3, 0, 1, 2)
         singer_web_row = QHBoxLayout()
-        singer_web_row.setContentsMargins(0, 2, 0, 0)
+        singer_web_row.setContentsMargins(0, 0, 0, 0)
         singer_web_row.setSpacing(6)
         self.web_singer_button = QPushButton("开启扫码", singer_panel)
         self.web_singer_button.setCheckable(True)
+        self.web_singer_button.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
         self.web_singer_button.setAccessibleName("网页歌手屏开关")
         self.web_singer_button.setToolTip("让同一局域网内的手机或 iPad 打开歌手屏")
         set_button_icon(self.web_singer_button, "playback.svg", QSize(16, 16))
         self.web_singer_qr_button = QPushButton("二维码", singer_panel)
+        self.web_singer_qr_button.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
         self.web_singer_qr_button.setToolTip("显示访问二维码和链接")
         set_button_icon(self.web_singer_qr_button, "chord.svg", QSize(16, 16))
         self.web_singer_qr_button.hide()
         singer_web_row.addWidget(self.web_singer_button, 1)
         singer_web_row.addWidget(self.web_singer_qr_button)
-        singer_layout.addLayout(singer_web_row)
+        singer_grid.addLayout(singer_web_row, 4, 0, 1, 2)
+        singer_layout.addLayout(singer_grid)
         singer_layout.addStretch(1)
         channels.addWidget(singer_panel, 1)
 
@@ -383,47 +413,55 @@ class PlaybackPage(QWidget):
         musician_panel = QWidget(outputs_box)
         musician_layout = QVBoxLayout(musician_panel)
         musician_layout.setContentsMargins(0, 0, 0, 0)
-        musician_layout.setSpacing(7)
+        musician_layout.setSpacing(6)
         self.musician_output_button = OutputScreenButton("乐手", "#ffd166", musician_panel)
         musician_layout.addWidget(self.musician_output_button)
-        musician_form = QFormLayout()
-        musician_form.setContentsMargins(0, 0, 0, 0)
-        musician_form.setSpacing(6)
-        musician_form.addRow(
-            self._create_parameter_label("显示器", musician_panel), self.musician_selector
-        )
+        musician_grid = self._create_output_grid()
+        self.musician_screen_label = self._create_parameter_label("显示器", musician_panel)
+        musician_grid.addWidget(self.musician_screen_label, 0, 0)
+        musician_grid.addWidget(self.musician_selector, 0, 1)
         self.musician_offset_label = self._create_parameter_label("补偿", musician_panel)
-        musician_form.addRow(self.musician_offset_label, self.musician_offset)
+        musician_grid.addWidget(self.musician_offset_label, 1, 0)
+        musician_grid.addWidget(self.musician_offset, 1, 1)
         self.musician_font_size_label = self._create_parameter_label("字号", musician_panel)
         self.musician_font_size = self._create_font_size_spin(MUSICIAN_FONT_SIZE_MIN, None, 32)
+        self.musician_font_size.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
         self.musician_font_size.setToolTip("调整歌词与和弦字号；有小节拍点时每行显示两小节")
-        musician_form.addRow(self.musician_font_size_label, self.musician_font_size)
-        musician_layout.addLayout(musician_form)
+        musician_grid.addWidget(self.musician_font_size_label, 2, 0)
+        musician_grid.addWidget(self.musician_font_size, 2, 1)
         self.musician_beat_lights_checkbox = QCheckBox("显示拍子灯", musician_panel)
         self.musician_beat_lights_checkbox.setChecked(False)
         self.musician_beat_lights_checkbox.hide()
-        self.beat_prompt_sound_checkbox = QCheckBox("引导拍子声", musician_panel)
-        self.beat_prompt_sound_checkbox.setObjectName("beatPromptSoundCheckbox")
-        self.beat_prompt_sound_checkbox.setAccessibleName("引导拍子声开关")
-        self.beat_prompt_sound_checkbox.setToolTip(
-            "打开乐手屏时，从歌曲开头播放前按 BPM 先响两小节；歌曲开始后不再响拍子声"
+        self.metronome_button = QPushButton("拍子机：关闭", musician_panel)
+        self.metronome_button.setObjectName("metronomeButton")
+        self.metronome_button.setCheckable(True)
+        self.metronome_button.setChecked(False)
+        self.metronome_button.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
+        set_button_icon(self.metronome_button, "chord.svg", QSize(16, 16))
+        self.metronome_button.setAccessibleName("拍子机模式")
+        self.metronome_button.setToolTip(
+            "点击切换拍子机状态：关闭 / 引导（进歌前两小节）"
+            " / 全曲（两小节引导 + 全程随小节拍点打拍）"
         )
-        musician_layout.addWidget(self.beat_prompt_sound_checkbox)
+        musician_grid.addWidget(self.metronome_button, 3, 0, 1, 2)
         web_row = QHBoxLayout()
-        web_row.setContentsMargins(0, 2, 0, 0)
+        web_row.setContentsMargins(0, 0, 0, 0)
         web_row.setSpacing(6)
         self.web_musician_button = QPushButton("开启扫码", musician_panel)
         self.web_musician_button.setCheckable(True)
+        self.web_musician_button.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
         set_button_icon(self.web_musician_button, "playback.svg", QSize(16, 16))
         self.web_musician_button.setAccessibleName("网页乐手屏开关")
         self.web_musician_button.setToolTip("让同一局域网内的手机或 iPad 打开乐手谱面")
         self.web_musician_qr_button = QPushButton("二维码", musician_panel)
+        self.web_musician_qr_button.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
         set_button_icon(self.web_musician_qr_button, "chord.svg", QSize(16, 16))
         self.web_musician_qr_button.setToolTip("显示访问二维码和链接")
         self.web_musician_qr_button.hide()
         web_row.addWidget(self.web_musician_button, 1)
         web_row.addWidget(self.web_musician_qr_button)
-        musician_layout.addLayout(web_row)
+        musician_grid.addLayout(web_row, 4, 0, 1, 2)
+        musician_layout.addLayout(musician_grid)
         musician_layout.addStretch(1)
         channels.addWidget(musician_panel, 1)
         outputs_layout.addLayout(channels)
@@ -471,7 +509,7 @@ class PlaybackPage(QWidget):
         self.musician_font_size.valueChanged.connect(self.musician_font_size_changed)
         self.singer_beat_lights_checkbox.toggled.connect(self._emit_singer_display_options)
         self.singer_music_info_checkbox.toggled.connect(self._emit_singer_display_options)
-        self.beat_prompt_sound_checkbox.toggled.connect(self.beat_prompt_sound_changed)
+        self.metronome_button.clicked.connect(self._cycle_metronome_mode)
         self.musician_beat_lights_checkbox.toggled.connect(self.musician_beat_lights_changed)
         self.web_musician_button.toggled.connect(self.web_musician_toggled)
         self.web_musician_qr_button.clicked.connect(self.web_musician_qr_requested)
@@ -530,9 +568,27 @@ class PlaybackPage(QWidget):
         return None
 
     @staticmethod
+    def _create_output_grid() -> QGridLayout:
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 1)
+        return grid
+
+    @staticmethod
+    def _configure_output_combo(combo: QComboBox) -> None:
+        combo.setFixedHeight(OUTPUT_CONTROL_ROW_HEIGHT)
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(6)
+        combo.setMinimumWidth(0)
+
+    @staticmethod
     def _create_parameter_label(text: str, parent: QWidget) -> QLabel:
         label = QLabel(text, parent)
         label.setProperty("role", "parameterLabel")
+        label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         return label
 
     def set_controls_enabled(self, enabled: bool) -> None:
@@ -643,13 +699,27 @@ class PlaybackPage(QWidget):
     def _audience_font_selected(self) -> None:
         self.audience_font_changed.emit(self.audience_font_id())
 
-    def set_beat_prompt_sound_enabled(self, enabled: bool) -> None:
-        self.beat_prompt_sound_checkbox.blockSignals(True)
-        self.beat_prompt_sound_checkbox.setChecked(enabled)
-        self.beat_prompt_sound_checkbox.blockSignals(False)
+    _METRONOME_LABELS: ClassVar[dict[MetronomeMode, str]] = {
+        "off": "拍子机：关闭",
+        "count_in": "拍子机：引导",
+        "full": "拍子机：全曲",
+    }
 
-    def beat_prompt_sound_enabled(self) -> bool:
-        return self.beat_prompt_sound_checkbox.isChecked()
+    def set_metronome_mode(self, mode: MetronomeMode) -> None:
+        self._metronome_mode = mode
+        self.metronome_button.blockSignals(True)
+        self.metronome_button.setText(self._METRONOME_LABELS[mode])
+        self.metronome_button.setChecked(mode != "off")
+        self.metronome_button.blockSignals(False)
+
+    def metronome_mode(self) -> MetronomeMode:
+        return self._metronome_mode
+
+    def _cycle_metronome_mode(self) -> None:
+        index = METRONOME_MODES.index(self._metronome_mode)
+        next_mode = METRONOME_MODES[(index + 1) % len(METRONOME_MODES)]
+        self.set_metronome_mode(next_mode)
+        self.metronome_mode_changed.emit(next_mode)
 
     def set_singer_display_options(self, beat_lights: bool, music_info: bool) -> None:
         for checkbox, checked in (

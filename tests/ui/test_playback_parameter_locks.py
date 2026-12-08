@@ -263,3 +263,88 @@ def test_restart_then_play_starts_two_bar_guide_again(
     assert engine._position_frames == -2_600
     assert engine.guide_countdown() == (8, 8)
     controller.close()
+
+
+def test_full_metronome_mode_mixes_count_in_and_non_uniform_melody_beats(
+    qtbot: QtBot,
+    tmp_path: Path,
+    package_factory: Callable[[], Path],
+) -> None:
+    from dxband.models.melody import MelodyBar, MelodyDocument
+
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    bars = [
+        MelodyBar(
+            start_ms=200,
+            end_ms=1_500,
+            beat_times_ms=[200, 600, 1_050],
+            start_16th=0,
+            end_16th=12,
+        ),
+        MelodyBar(
+            start_ms=1_500,
+            end_ms=3_000,
+            beat_times_ms=[1_500, 2_000, 2_500],
+            start_16th=12,
+            end_16th=24,
+        ),
+    ]
+    package = replace(
+        package,
+        melody=MelodyDocument(tonic_midi=60, coverage_end_ms=3_000, bars=bars),
+        config=package.config.model_copy(
+            update={
+                "musical": MusicalConfig(
+                    original_key="C",
+                    bpm=120,
+                    beat_times_ms=[200, 600, 1_050, 1_500, 2_000, 2_500],
+                    downbeat_times_ms=[200, 1_500],
+                    beats_per_bar=3,
+                )
+            }
+        ),
+    )
+    settings_service = SettingsService(
+        QSettings(str(tmp_path / "full-metronome.ini"), QSettings.Format.IniFormat)
+    )
+    settings_service.save_metronome_mode("full")
+    page = PlaybackPage()
+    qtbot.addWidget(page)
+    controller = PlaybackController(page, settings_service)
+    samples = np.zeros((3_500, 2), dtype=np.float32)
+    engine = StemMixerEngine(parent=controller)
+    engine.load_pcm(
+        PcmSongData(
+            sample_rate_hz=1_000,
+            channels=2,
+            canonical_frames=len(samples),
+            tracks={track: samples for track in TrackKind},
+        )
+    )
+    controller._package = package
+    controller._engine = engine
+    musician = MusicianWidget()
+    qtbot.addWidget(musician)
+    musician.show()
+    controller.screen_manager.musician_window = musician
+    controller._sync_beat_prompt()
+
+    assert engine._metronome_mode == "full"
+    assert controller.screen_manager._guide_countdown == (6, 6)
+    assert list(engine._song_beat_frames[:6]) == [200, 600, 1050, 1500, 2000, 2500]
+    assert list(engine._song_downbeat_frames[:2]) == [200, 1500]
+
+    # Verify clicks are mixed during the song (including after count-in ends)
+    mix = np.zeros((100, 2), dtype=np.float32)
+    engine._count_in_active = False
+    engine._mix_guide_beats(mix, 1_490.0, 100, 1.0)
+    assert float(np.max(np.abs(mix))) > 0.1
+
+    # Verify count_in mode stays silent during the song
+    controller.apply_metronome_mode("count_in")
+    mix_count_in = np.zeros((100, 2), dtype=np.float32)
+    engine._count_in_active = False
+    engine._mix_guide_beats(mix_count_in, 1_490.0, 100, 1.0)
+    assert float(np.max(np.abs(mix_count_in))) == 0.0
+
+    controller.close()

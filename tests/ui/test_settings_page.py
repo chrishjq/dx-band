@@ -131,16 +131,28 @@ def test_beat_prompt_sound_option_is_loaded_in_playback_output(qtbot: QtBot) -> 
     page = PlaybackPage()
     qtbot.addWidget(page)
 
-    page.set_beat_prompt_sound_enabled(True)
+    assert page.metronome_mode() == "off"
+    assert page.metronome_button.text() == "拍子机：关闭"
+    assert page.metronome_button.accessibleName() == "拍子机模式"
+    assert not page.metronome_button.isChecked()
 
-    assert page.beat_prompt_sound_checkbox.text() == "引导拍子声"
-    assert page.beat_prompt_sound_checkbox.accessibleName() == "引导拍子声开关"
-    assert page.beat_prompt_sound_enabled()
+    changes: list[str] = []
+    page.metronome_mode_changed.connect(changes.append)
+    page.metronome_button.click()
+    assert page.metronome_mode() == "count_in"
+    assert page.metronome_button.text() == "拍子机：引导"
+    assert page.metronome_button.isChecked()
 
-    changes: list[bool] = []
-    page.beat_prompt_sound_changed.connect(changes.append)
-    page.beat_prompt_sound_checkbox.setChecked(False)
-    assert changes == [False]
+    page.metronome_button.click()
+    assert page.metronome_mode() == "full"
+    assert page.metronome_button.text() == "拍子机：全曲"
+    assert page.metronome_button.isChecked()
+
+    page.metronome_button.click()
+    assert page.metronome_mode() == "off"
+    assert page.metronome_button.text() == "拍子机：关闭"
+    assert not page.metronome_button.isChecked()
+    assert changes == ["count_in", "full", "off"]
 
 
 def test_main_window_refresh_button_rescans_output_devices(
@@ -220,15 +232,19 @@ def test_main_window_saves_beat_prompt_sound_option(
     window = main_window.MainWindow()
     qtbot.addWidget(window)
 
-    window.playback_page.beat_prompt_sound_checkbox.setChecked(True)
+    window.playback_page.metronome_button.click()
+    assert settings_service.load_metronome_mode() == "count_in"
+    assert window.playback_controller._metronome_mode == "count_in"
+    assert "引导模式" in window.playback_page.status_label.text()
 
-    assert settings_service.load_beat_prompt_sound_enabled()
-    assert window.playback_controller._beat_prompt_sound_enabled
-    assert window.playback_page.status_label.text() == (
-        "引导拍子声已开启；打开乐手屏时，从歌曲开头播放前响两小节"
-    )
-    window.playback_page.beat_prompt_sound_checkbox.setChecked(False)
-    assert window.playback_page.status_label.text() == "引导拍子声已关闭"
+    window.playback_page.metronome_button.click()
+    assert settings_service.load_metronome_mode() == "full"
+    assert window.playback_controller._metronome_mode == "full"
+    assert "全曲模式" in window.playback_page.status_label.text()
+
+    window.playback_page.metronome_button.click()
+    assert settings_service.load_metronome_mode() == "off"
+    assert window.playback_page.status_label.text() == "拍子机已关闭"
     window.close()
 
 

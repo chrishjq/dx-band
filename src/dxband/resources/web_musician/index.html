@@ -35,6 +35,7 @@
     button { font: inherit; color: inherit; }
     .shell { height: 100%; display: grid; grid-template-rows: auto 1fr; }
     header {
+      position: relative;
       display: flex; align-items: center; gap: 18px; min-height: 78px;
       padding: calc(12px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 12px
         max(20px, env(safe-area-inset-left));
@@ -48,6 +49,40 @@
     }
     .mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
     .song-meta { min-width: 0; flex: 1; }
+    .beat-lights {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
+      display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px;
+      border: 1px solid var(--line); border-radius: 999px;
+      background: rgba(255, 255, 255, .04); pointer-events: none;
+    }
+    .beat-lights[hidden] { display: none; }
+    .metronome-lamp {
+      display: block; width: 12px; height: 12px; border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, .2); background: rgba(255, 255, 255, .08);
+      transition: transform .06s ease, background .06s ease, box-shadow .06s ease, border-color .06s ease;
+    }
+    .metronome-lamp.active {
+      border-color: #b9f6e0; background: #7ce8c8;
+      box-shadow: 0 0 10px rgba(124, 232, 200, .75); transform: scale(1.1);
+    }
+    .metronome-lamp.active.downbeat {
+      border-color: #fff2b2; background: var(--accent);
+      box-shadow: 0 0 12px rgba(255, 209, 102, .85); transform: scale(1.18);
+    }
+    @media (max-width: 1180px) {
+      header {
+        display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-rows: auto auto auto; gap: 7px 10px;
+      }
+      .brand { grid-column: 1; grid-row: 1; }
+      .song-meta { grid-column: 2; grid-row: 1; }
+      .status { grid-column: 3; grid-row: 1; }
+      .beat-lights {
+        position: static; transform: none; grid-column: 1 / -1; grid-row: 2;
+        justify-self: center; padding: 4px 12px; gap: 8px;
+      }
+      .header-controls { grid-column: 1 / -1; grid-row: 3; width: 100%; }
+    }
     .song-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; font-weight: 730; }
     .song-subtitle { margin-top: 5px; color: var(--muted); font-size: 12px; letter-spacing: .03em; }
     .status { display: flex; align-items: center; gap: 8px; color: #8fd9b6; font-size: 12px; }
@@ -314,19 +349,19 @@
     @media (min-width: 681px) and (max-width: 900px) {
       header {
         display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-        grid-template-rows: auto auto; min-height: 98px; gap: 8px 12px;
+        grid-template-rows: auto auto auto; min-height: 98px; gap: 8px 12px;
         padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
       }
       .brand { grid-column: 1; grid-row: 1; }
       .song-meta { grid-column: 2; grid-row: 1; }
       .status { grid-column: 3; grid-row: 1; }
-      .header-controls { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+      .header-controls { grid-column: 1 / -1; grid-row: 3; width: 100%; }
       .header-controls .transport { margin-right: auto; white-space: nowrap; }
     }
     @media (max-width: 680px) {
       header {
         display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-        grid-template-rows: auto auto; min-height: 96px; column-gap: 8px; row-gap: 7px;
+        grid-template-rows: auto auto auto; min-height: 96px; column-gap: 8px; row-gap: 6px;
         padding: calc(7px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 7px
           max(8px, env(safe-area-inset-left));
       }
@@ -337,7 +372,7 @@
       .song-subtitle { margin-top: 2px; font-size: 11px; }
       .status { grid-column: 3; grid-row: 1; }
       .status span { display: none; }
-      .header-controls { grid-column: 1 / -1; grid-row: 2; width: 100%; gap: 4px; }
+      .header-controls { grid-column: 1 / -1; grid-row: 3; width: 100%; gap: 4px; }
       .header-controls .transport { min-width: 0; margin-right: auto; white-space: nowrap; }
       .tool { height: 32px; min-width: 30px; padding-left: 5px; padding-right: 5px; }
       .export-label { display: none; }
@@ -395,7 +430,7 @@
     }
     .pdf-export .stage { overflow: visible; }
     .pdf-export .follow-button { display: none; }
-    .pdf-export .scroll-rail { display: none; }
+    .pdf-export .scroll-rail, .pdf-export .beat-lights { display: none; }
     .pdf-export .score-row { padding: 2px 1px 1px; min-height: 0; }
     .pdf-export .score-row.has-melody, .pdf-export .score-row.has-rhythm { padding-top: 4px; }
     .pdf-export .score-row.has-meter { padding-top: 18px; }
@@ -519,6 +554,7 @@
     <header>
       <div class="brand"><div class="mark"><img src="/logo.png" alt="DX Band"></div></div>
       <div class="song-meta"><div id="songTitle" class="song-title">等待主控台</div><div id="songSubtitle" class="song-subtitle">网页乐手屏已就绪</div></div>
+      <div id="beatLights" class="beat-lights" aria-label="拍子灯" hidden></div>
       <div class="header-controls">
         <div id="transport" class="transport">00:00 · 等待</div>
         <div class="instrument-modes" role="group" aria-label="乐谱乐器">
@@ -560,7 +596,7 @@
   <script>
     (() => {
       const $ = (id) => document.getElementById(id);
-      const elements = { score: $('score'), empty: $('empty'), stage: $('stage'), scrollRail: $('scrollRail'), scrollThumb: $('scrollThumb'), followPlayback: $('followPlayback'), title: $('songTitle'), subtitle: $('songSubtitle'), pdfTitle: $('pdfSongTitle'), pdfArtist: $('pdfSongArtist'), pdfDetails: $('pdfSongDetails'), status: $('status'), transport: $('transport'), fullscreen: $('fullscreen'), exportPdf: $('exportPdf'), moreToolsBtn: $('moreToolsBtn'), moreMenu: $('moreMenu'), chordModes: document.querySelector('.chord-modes'), guide: $('guide'), guideRemaining: $('guideRemaining'), guideDots: $('guideDots'), toast: $('toast') };
+      const elements = { score: $('score'), empty: $('empty'), stage: $('stage'), scrollRail: $('scrollRail'), scrollThumb: $('scrollThumb'), followPlayback: $('followPlayback'), title: $('songTitle'), subtitle: $('songSubtitle'), pdfTitle: $('pdfSongTitle'), pdfArtist: $('pdfSongArtist'), pdfDetails: $('pdfSongDetails'), status: $('status'), transport: $('transport'), beatLights: $('beatLights'), fullscreen: $('fullscreen'), exportPdf: $('exportPdf'), moreToolsBtn: $('moreToolsBtn'), moreMenu: $('moreMenu'), chordModes: document.querySelector('.chord-modes'), guide: $('guide'), guideRemaining: $('guideRemaining'), guideDots: $('guideDots'), toast: $('toast') };
       const pageParams = new URLSearchParams(location.search);
       const isLocalDisplay = pageParams.get('local') === '1';
       const isPdfPage = pageParams.get('pdf') === '1';
@@ -587,6 +623,7 @@
         elements.stage.setAttribute('aria-label', tr('乐谱，可上下滚动', 'Score, scroll vertically'));
         elements.empty.innerHTML = `<div><strong>${tr('等待歌曲', 'Waiting for a song')}</strong>${tr('主控台加载歌曲后，谱面会自动出现', 'The score appears when the main console loads a song')}</div>`;
         document.querySelector('.guide-label').textContent = tr('引导拍子', 'Count-in');
+        elements.beatLights.setAttribute('aria-label', tr('拍子灯', 'Beat lights'));
         elements.scrollRail.setAttribute('aria-label', tr('滚动乐谱', 'Scroll score'));
         elements.followPlayback.textContent = tr('跟随播放', 'Follow playback');
         elements.status.querySelector('span').textContent = elements.status.classList.contains('offline')
@@ -1591,8 +1628,9 @@
           elements.pdfTitle.textContent = song?.title || '';
           elements.pdfArtist.textContent = song?.artist || '';
           elements.pdfDetails.textContent = '';
-          state.renderRows = []; updateScrollRail(); return;
+          state.renderRows = []; updateBeatLights(0, -1); updateScrollRail(); return;
         }
+        updateBeatLights(song.beats_per_bar || 4, -1);
         state.barsPerRow = responsiveBarsPerRow();
         state.renderRows = rowsOverride || (pdfExporting ? buildPdfRows(song) : buildLiveRows(song, state.barsPerRow));
         setLiveLyricSize(state.renderRows);
@@ -1777,6 +1815,34 @@
         }
       };
       const guideIsActive = () => Number(state.guide.remaining || 0) > 0 && Number(state.guide.total || 0) > 0;
+      let lastLampCount = -1;
+      let lastLampIndex = -2;
+      const updateBeatLights = (count, activeIndex) => {
+        const visible = Boolean(state.song?.rows?.length) && !isPdfPage && count > 0;
+        elements.beatLights.hidden = !visible;
+        if (!visible) {
+          lastLampCount = -1;
+          lastLampIndex = -2;
+          return;
+        }
+        const safeCount = clamp(Number(count) || 4, 1, 12);
+        if (safeCount !== lastLampCount) {
+          elements.beatLights.replaceChildren();
+          for (let i = 0; i < safeCount; i += 1) {
+            const lamp = document.createElement('i');
+            lamp.className = `metronome-lamp${i === 0 ? ' downbeat' : ''}`;
+            elements.beatLights.appendChild(lamp);
+          }
+          lastLampCount = safeCount;
+          lastLampIndex = -2;
+        }
+        if (activeIndex !== lastLampIndex) {
+          Array.from(elements.beatLights.children).forEach((lamp, i) => {
+            lamp.classList.toggle('active', i === activeIndex);
+          });
+          lastLampIndex = activeIndex;
+        }
+      };
       const setAutoFollow = (enabled) => {
         autoFollow = enabled;
         elements.followPlayback.hidden = enabled || !state.song?.rows?.length;
@@ -1807,6 +1873,25 @@
             activeMeasure?.classList.remove('active');
             nextMeasure?.classList.add('active');
             activeMeasure = nextMeasure;
+          }
+          const activeBarIndex = measureIndex < 0 ? Math.max(0, (current.bars?.length || 1) - 1) : measureIndex;
+          const activeBar = current.bars?.[activeBarIndex] || null;
+          const beatCount = clamp(activeBar?.beats?.length || state.song.beats_per_bar || 4, 1, 12);
+          if (countInActive) {
+            const guideBarSize = clamp(Number(state.song.beats_per_bar || Math.floor(Number(state.guide.total || 8) / 2) || 4), 1, 12);
+            const guideBeat = (Number(state.guide.total || 0) - Number(state.guide.remaining || 0)) % guideBarSize;
+            updateBeatLights(guideBarSize, guideBeat);
+          } else if (state.transport.state === 'playing' && activeBar?.beats?.length) {
+            let activeBeat = -1;
+            for (let b = activeBar.beats.length - 1; b >= 0; b -= 1) {
+              if (Number(activeBar.beats[b].at_ms) <= scorePosition) {
+                activeBeat = b;
+                break;
+              }
+            }
+            updateBeatLights(beatCount, activeBeat);
+          } else {
+            updateBeatLights(beatCount, -1);
           }
           const span = Math.max(1, Number(current.end_ms) - Number(current.start_ms));
           const progress = countInActive ? 0 : clamp((scorePosition - Number(current.start_ms)) / span, 0, 1);

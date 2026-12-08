@@ -1961,3 +1961,103 @@ def test_musician_beams_rests_continuously_with_adjacent_notes(qtbot: QtBot) -> 
     finally:
         browser.close()
         server.stop()
+
+
+def test_musician_header_beat_lights_match_time_signature_and_playback(qtbot: QtBot) -> None:
+    server = WebMusicianServer()
+    server.start(preferred_port=0)
+    assert server.local_url is not None
+
+    def make_song(beats_per_bar: int) -> dict[str, object]:
+        return {
+            "title": f"{beats_per_bar}/4 拍子灯测试",
+            "artist": "",
+            "original_key": "C",
+            "bpm": 120,
+            "beats_per_bar": beats_per_bar,
+            "rows": [
+                {
+                    "layout": "bars",
+                    "score_bar": True,
+                    "start_ms": 0,
+                    "end_ms": beats_per_bar * 2000,
+                    "beats": [
+                        {
+                            "at_ms": beat * 2000,
+                            "bar_start": beat == 0,
+                            "lyrics": "拍",
+                        }
+                        for beat in range(beats_per_bar)
+                    ],
+                }
+            ],
+        }
+
+    server.set_song(make_song(4))
+    browser = QWebEngineView()
+    qtbot.addWidget(browser)
+    browser.resize(1280, 720)
+    browser.show()
+    browser.setUrl(QUrl(server.local_url))
+    readings: list[object] = []
+
+    def read_lights() -> dict[str, object] | None:
+        browser.page().runJavaScript(
+            """JSON.stringify((() => {
+              const container = document.getElementById('beatLights');
+              if (!container || container.hidden) return null;
+              const lamps = Array.from(container.querySelectorAll('.metronome-lamp'));
+              const active = lamps.findIndex(lamp => lamp.classList.contains('active'));
+              const downbeatActive = active === 0 && lamps[0]?.classList.contains('downbeat');
+              const rect = container.getBoundingClientRect();
+              return {
+                count: lamps.length,
+                active,
+                downbeatActive,
+                centerDiff: Math.abs((rect.left + rect.right) / 2 - window.innerWidth / 2),
+                docWidth: document.documentElement.scrollWidth,
+                innerWidth: window.innerWidth,
+              };
+            })())""",
+            readings.append,
+        )
+        raw = readings.pop(0) if readings else None
+        return json.loads(raw) if isinstance(raw, str) and raw else None
+
+    try:
+        qtbot.waitUntil(
+            lambda: (data := read_lights()) is not None
+            and data.get("count") == 4
+            and data.get("active") == -1,
+            timeout=10000,
+        )
+        server.set_transport(state="playing", position_ms=100)
+        qtbot.waitUntil(
+            lambda: (data := read_lights()) is not None
+            and data.get("active") == 0
+            and data.get("downbeatActive") is True
+            and data.get("centerDiff") is not None
+            and float(data["centerDiff"]) < 8.0,
+            timeout=10000,
+        )
+        server.set_transport(state="playing", position_ms=4100)
+        qtbot.waitUntil(
+            lambda: (data := read_lights()) is not None
+            and data.get("active") == 2
+            and data.get("downbeatActive") is False,
+            timeout=10000,
+        )
+        server.set_song(make_song(3))
+        qtbot.waitUntil(
+            lambda: (data := read_lights()) is not None and data.get("count") == 3,
+            timeout=10000,
+        )
+        browser.setFixedSize(320, 700)
+        qtbot.waitUntil(
+            lambda: (data := read_lights()) is not None
+            and data.get("docWidth") == data.get("innerWidth"),
+            timeout=10000,
+        )
+    finally:
+        browser.close()
+        server.stop()

@@ -18,6 +18,7 @@ from dxband.audio.stem_mixer import PlaybackState, StemMixerEngine
 from dxband.constants import TrackKind
 from dxband.creation.package_validator import SongPackage
 from dxband.creation.song_analysis import analyze_rhythm_stems
+from dxband.lyrics.musician_bar_rows import complete_beat_grid
 from dxband.lyrics.timeline import LyricTimeline
 from dxband.models.bass import BassScoreDocument
 from dxband.models.drum import CURRENT_DRUM_ANALYZER_VERSION, DrumScoreDocument
@@ -37,6 +38,7 @@ from dxband.ui.services.screen_manager import ScreenManager
 from dxband.ui.services.settings_service import (
     ApplicationSettings,
     BackgroundVideoSettings,
+    MetronomeMode,
     MixerSettings,
     MusicianDisplaySettings,
     OutputWindowSizes,
@@ -68,7 +70,8 @@ class PlaybackController(QObject):
         self.background_video_settings = settings_service.load_background_video_settings()
         self.audience_font_library = audience_font_library or AudienceFontLibrary()
         self.audience_font_id = settings_service.load_audience_font_id()
-        self._beat_prompt_sound_enabled = settings_service.load_beat_prompt_sound_enabled()
+        self._metronome_mode: MetronomeMode = settings_service.load_metronome_mode()
+        self._beat_prompt_sound_enabled = self._metronome_mode != "off"
         singer_display_settings = settings_service.load_singer_display_settings()
         self._singer_beat_lights_visible = singer_display_settings.beat_lights_visible
         self._singer_music_info_visible = singer_display_settings.music_info_visible
@@ -250,9 +253,13 @@ class PlaybackController(QObject):
         self.background_video_settings = value
         self._select_background_for_song()
 
-    def apply_beat_prompt_sound_enabled(self, enabled: bool) -> None:
-        self._beat_prompt_sound_enabled = enabled
+    def apply_metronome_mode(self, mode: MetronomeMode) -> None:
+        self._metronome_mode = mode
+        self._beat_prompt_sound_enabled = mode != "off"
         self._sync_beat_prompt()
+
+    def apply_beat_prompt_sound_enabled(self, enabled: bool) -> None:
+        self.apply_metronome_mode("count_in" if enabled else "off")
 
     def apply_singer_display_options(self, beat_lights: bool, music_info: bool) -> None:
         self._singer_beat_lights_visible = False
@@ -1109,19 +1116,50 @@ class PlaybackController(QObject):
             self._web_musician_server.stop()
         self._sync_beat_prompt()
 
+    @staticmethod
+    def _metronome_beat_grid(
+        package: SongPackage | None,
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        if package is None:
+            return (), ()
+        musical = package.config.musical
+        grid_beats, grid_downbeats = complete_beat_grid(
+            tuple(musical.beat_times_ms),
+            tuple(musical.downbeat_times_ms),
+            musical.beats_per_bar,
+            package.config.duration_ms,
+        )
+        if package.melody is not None and package.melody.bars:
+            melody_beats: list[int] = []
+            melody_downbeats: list[int] = []
+            for bar in package.melody.bars:
+                melody_beats.extend(bar.beat_times_ms)
+                if bar.beat_times_ms:
+                    melody_downbeats.append(bar.beat_times_ms[0])
+            cutoff = package.melody.bars[-1].end_ms
+            melody_beats.extend(t for t in grid_beats if t >= cutoff)
+            melody_downbeats.extend(t for t in grid_downbeats if t >= cutoff)
+            return tuple(melody_beats), tuple(melody_downbeats)
+        return grid_beats, grid_downbeats
+
     def _sync_beat_prompt(self) -> None:
-        """Prepare the optional two-bar guide before the song starts."""
+        """Prepare the 2-bar count-in and optional full-song metronome clicks."""
         if self._engine is None:
             return
         musical = self._package.config.musical if self._package is not None else None
         musician = self.screen_manager.musician_window
         musician_visible = musician is not None and musician.isVisible()
+        musician_open = musician_visible or self._web_musician_server.running
+        active_mode: MetronomeMode = self._metronome_mode if musician_open else "off"
+        beat_times_ms, downbeat_times_ms = self._metronome_beat_grid(self._package)
         self._engine.set_guide_beats(
-            self._beat_prompt_sound_enabled
-            and (musician_visible or self._web_musician_server.running),
+            active_mode != "off",
+            mode=active_mode,
             bpm=musical.bpm if musical is not None else None,
             beats_per_bar=(musical.beats_per_bar or 4) if musical is not None else None,
             count_in_bars=2,
-            first_beat_ms=(musical.beat_times_ms[0] if musical and musical.beat_times_ms else None),
+            first_beat_ms=(beat_times_ms[0] if beat_times_ms else None),
+            beat_times_ms=beat_times_ms,
+            downbeat_times_ms=downbeat_times_ms,
         )
         self._set_guide_countdown(*self._engine.guide_countdown())

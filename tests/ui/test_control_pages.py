@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPlainTextEdit
 from pytestqt.qtbot import QtBot
@@ -16,6 +16,8 @@ from dxband.ui.controllers.creation_controller import CreationController
 from dxband.ui.pages.create_song_page import CreateSongPage
 from dxband.ui.pages.playback_page import PlaybackPage
 from dxband.ui.pages.settings_page import SettingsPage
+from dxband.ui.screen import ScreenDescriptor
+from dxband.ui.theme import PRO_AUDIO_STYLESHEET
 
 
 def test_master_volume_displays_live_percentage(qtbot: QtBot) -> None:
@@ -737,3 +739,88 @@ def test_create_song_page_shows_overall_percentage_and_elapsed_duration(
     assert page.progress.maximum() == 100
     assert page.progress.value() == 0
     assert page.progress_meta_label.text() == "已完成 · 总耗时 01:15"
+
+
+def test_stage_output_three_columns_align_rows_and_buttons(qtbot: QtBot) -> None:
+    page = PlaybackPage()
+    page.setStyleSheet(PRO_AUDIO_STYLESHEET)
+    qtbot.addWidget(page)
+    primary_screen = QApplication.primaryScreen()
+    assert primary_screen is not None
+    screens = (
+        ScreenDescriptor(
+            "screen-1",
+            "Built-in Retina Display",
+            "Apple",
+            "Retina",
+            "1",
+            QRect(0, 0, 1440, 900),
+            primary_screen,
+        ),
+        ScreenDescriptor(
+            "screen-2",
+            "HD280M",
+            "LG",
+            "Ultra Wide",
+            "2",
+            QRect(0, 0, 2560, 1440),
+            primary_screen,
+        ),
+        ScreenDescriptor(
+            "screen-3",
+            "External Stage Monitor",
+            "Dell",
+            "Stage",
+            "3",
+            QRect(0, 0, 1920, 1080),
+            primary_screen,
+        ),
+    )
+    page.set_screens(screens, "screen-1", "screen-2", "screen-3")
+    page.web_singer_qr_button.setVisible(True)
+    page.web_musician_qr_button.setVisible(True)
+    page.resize(1200, 800)
+    page.show()
+    QApplication.processEvents()
+
+    def y_and_height(widget: object) -> tuple[int, int]:
+        from PySide6.QtWidgets import QWidget
+
+        assert isinstance(widget, QWidget)
+        return widget.mapTo(page, QPoint(0, 0)).y(), widget.height()
+
+    rows = [
+        (page.audience_output_button, page.singer_output_button, page.musician_output_button),
+        (page.audience_selector, page.singer_selector, page.musician_selector),
+        (page.audience_offset, page.singer_offset, page.musician_offset),
+        (page.audience_font_size, page.singer_font_size, page.musician_font_size),
+        (page.audience_background_combo, page.singer_music_info_row, page.metronome_button),
+        (page.audience_font_combo, page.web_singer_button, page.web_musician_button),
+    ]
+    for left, middle, right in rows:
+        y_left, h_left = y_and_height(left)
+        y_mid, h_mid = y_and_height(middle)
+        y_right, h_right = y_and_height(right)
+        assert abs(y_left - y_mid) <= 1
+        assert abs(y_left - y_right) <= 1
+        assert abs(h_left - h_mid) <= 1
+        assert abs(h_left - h_right) <= 1
+
+    checkbox_center_y = (
+        page.singer_music_info_checkbox.y() + page.singer_music_info_checkbox.height() / 2
+    )
+    row_center_y = page.singer_music_info_row.height() / 2
+    assert abs(checkbox_center_y - row_center_y) <= 1
+
+    y_font, h_font = y_and_height(page.audience_font_combo)
+    for qr_button in (page.web_singer_qr_button, page.web_musician_qr_button):
+        y_qr, h_qr = y_and_height(qr_button)
+        assert abs(y_font - y_qr) <= 1
+        assert abs(h_font - h_qr) <= 1
+
+    for label in (
+        page.audience_screen_label,
+        page.singer_screen_label,
+        page.musician_screen_label,
+    ):
+        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())

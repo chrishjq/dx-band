@@ -5,8 +5,11 @@ import logging
 import math
 import queue
 import threading
+from collections.abc import Sequence
 from enum import StrEnum
-from typing import Any
+from itertools import pairwise
+from statistics import median
+from typing import Any, Literal
 
 import numpy as np
 import sounddevice as sd
@@ -75,8 +78,11 @@ class StemMixerEngine(QObject):
             track: np.ones(block_size_frames, dtype=np.float32) for track in TrackKind
         }
         self._guide_enabled = False
+        self._metronome_mode: Literal["off", "count_in", "full"] = "off"
         self._count_in_beat_frames = np.empty(0, dtype=np.int64)
         self._count_in_downbeat_frames = np.empty(0, dtype=np.int64)
+        self._song_beat_frames = np.empty(0, dtype=np.int64)
+        self._song_downbeat_frames = np.empty(0, dtype=np.int64)
         self._beat_click = np.empty(0, dtype=np.float32)
         self._downbeat_click = np.empty(0, dtype=np.float32)
         self._count_in_start_frame = 0
@@ -115,6 +121,8 @@ class StemMixerEngine(QObject):
             self._count_in_session = False
             self._count_in_beat_frames = np.empty(0, dtype=np.int64)
             self._count_in_downbeat_frames = np.empty(0, dtype=np.int64)
+            self._song_beat_frames = np.empty(0, dtype=np.int64)
+            self._song_downbeat_frames = np.empty(0, dtype=np.int64)
             self._mute_fade_ms = max(5, min(20, mute_fade_ms))
             self._master_gain = max(0.0, min(1.0, master_volume))
             with self._clock_lock:
@@ -275,17 +283,26 @@ class StemMixerEngine(QObject):
         self,
         enabled: bool,
         *,
+        mode: Literal["off", "count_in", "full"] | None = None,
         bpm: int | None = None,
         beats_per_bar: int | None = None,
         count_in_bars: int = 2,
         first_beat_ms: int | None = None,
+        beat_times_ms: Sequence[int] | None = None,
+        downbeat_times_ms: Sequence[int] | None = None,
     ) -> None:
-        """Place two bars of guide clicks immediately before the song's first beat."""
+        """Configure count-in guide clicks and optional full-song metronome clicks."""
+        effective_mode: Literal["off", "count_in", "full"] = (
+            mode if mode is not None else ("count_in" if enabled else "off")
+        )
+        if not enabled:
+            effective_mode = "off"
         with self._lock:
-            self._guide_enabled = enabled
+            self._metronome_mode = effective_mode
+            self._guide_enabled = effective_mode != "off"
             self._count_in_start_frame = 0
             self._count_in_target_frame = 0
-            if not enabled:
+            if not self._guide_enabled:
                 self._count_in_active = False
                 self._count_in_session = False
                 if self._position_frames < 0:
@@ -294,7 +311,7 @@ class StemMixerEngine(QObject):
                         self._clock.reset(0)
             if (
                 self._pcm is None
-                or not enabled
+                or not self._guide_enabled
                 or not bpm
                 or not beats_per_bar
                 or count_in_bars <= 0
@@ -302,13 +319,33 @@ class StemMixerEngine(QObject):
                 self._count_in_session = False
                 self._count_in_beat_frames = np.empty(0, dtype=np.int64)
                 self._count_in_downbeat_frames = np.empty(0, dtype=np.int64)
+                self._song_beat_frames = np.empty(0, dtype=np.int64)
+                self._song_downbeat_frames = np.empty(0, dtype=np.int64)
                 self._beat_click = np.empty(0, dtype=np.float32)
                 self._downbeat_click = np.empty(0, dtype=np.float32)
                 return
             sample_rate_hz = self._pcm.sample_rate_hz
             count = beats_per_bar * count_in_bars
-            beat_period_frames = sample_rate_hz * 60 / bpm
-            first_beat_frame = max(0, round((first_beat_ms or 0) * sample_rate_hz / 1000))
+            opening_intervals_ms = (
+                [
+                    right - left
+                    for left, right in pairwise(beat_times_ms[:9])
+                    if right > left
+                ]
+                if beat_times_ms
+                else []
+            )
+            beat_period_frames = (
+                sample_rate_hz * median(opening_intervals_ms) / 1000.0
+                if opening_intervals_ms
+                else sample_rate_hz * 60 / bpm
+            )
+            anchor_ms = (
+                first_beat_ms
+                if first_beat_ms is not None
+                else (beat_times_ms[0] if beat_times_ms else 0)
+            )
+            first_beat_frame = max(0, round(anchor_ms * sample_rate_hz / 1000))
             if first_beat_frame >= self._pcm.canonical_frames:
                 first_beat_frame = 0
             self._count_in_target_frame = first_beat_frame
@@ -321,8 +358,59 @@ class StemMixerEngine(QObject):
             )
             self._count_in_start_frame = min(0, int(self._count_in_beat_frames[0]))
             self._count_in_downbeat_frames = self._count_in_beat_frames[::beats_per_bar]
-            self._beat_click = self._create_beat_click(sample_rate_hz)
-            self._downbeat_click = np.clip(self._beat_click * 1.35, -1.0, 1.0)
+            if effective_mode == "full":
+                canonical_frames = self._pcm.canonical_frames
+                if beat_times_ms:
+                    song_beats = sorted(
+                        {
+                            frame
+                            for t_ms in beat_times_ms
+                            if 0
+                            <= (frame := round(t_ms * sample_rate_hz / 1000))
+                            < canonical_frames
+                        }
+                    )
+                    self._song_beat_frames = np.asarray(song_beats, dtype=np.int64)
+                    if downbeat_times_ms:
+                        song_downbeats = sorted(
+                            {
+                                frame
+                                for t_ms in downbeat_times_ms
+                                if 0
+                                <= (frame := round(t_ms * sample_rate_hz / 1000))
+                                < canonical_frames
+                            }
+                        )
+                        self._song_downbeat_frames = np.asarray(song_downbeats, dtype=np.int64)
+                    else:
+                        self._song_downbeat_frames = self._song_beat_frames[::beats_per_bar]
+                else:
+                    fallback_period = max(1.0, sample_rate_hz * 60 / bpm)
+                    generated: list[int] = []
+                    idx = 0
+                    while True:
+                        frame = first_beat_frame + round(idx * fallback_period)
+                        if frame >= canonical_frames:
+                            break
+                        generated.append(frame)
+                        idx += 1
+                    self._song_beat_frames = np.asarray(generated, dtype=np.int64)
+                    self._song_downbeat_frames = self._song_beat_frames[::beats_per_bar]
+            else:
+                self._song_beat_frames = np.empty(0, dtype=np.int64)
+                self._song_downbeat_frames = np.empty(0, dtype=np.int64)
+            self._beat_click = self._create_beat_click(
+                sample_rate_hz,
+                fundamental_hz=920.0,
+                overtone_hz=1_480.0,
+                gain=1.0,
+            )
+            self._downbeat_click = self._create_beat_click(
+                sample_rate_hz,
+                fundamental_hz=1_560.0,
+                overtone_hz=2_340.0,
+                gain=1.25,
+            )
 
     def is_track_muted(self, track: TrackKind) -> bool:
         with self._lock:
@@ -581,18 +669,28 @@ class StemMixerEngine(QObject):
         frame_count: int,
         playback_rate: float,
     ) -> None:
-        if not self._guide_enabled or not self._count_in_active or self._beat_click.size == 0:
+        if not self._guide_enabled or self._beat_click.size == 0:
             return
-        self._mix_click_frames(
-            mix,
-            start_frame,
-            frame_count,
-            self._count_in_beat_frames,
-            self._count_in_downbeat_frames,
-            playback_rate,
-        )
-        if start_frame + frame_count * playback_rate >= self._count_in_target_frame:
-            self._count_in_active = False
+        if self._count_in_active:
+            self._mix_click_frames(
+                mix,
+                start_frame,
+                frame_count,
+                self._count_in_beat_frames,
+                self._count_in_downbeat_frames,
+                playback_rate,
+            )
+            if start_frame + frame_count * playback_rate >= self._count_in_target_frame:
+                self._count_in_active = False
+        if self._metronome_mode == "full" and self._song_beat_frames.size > 0:
+            self._mix_click_frames(
+                mix,
+                start_frame,
+                frame_count,
+                self._song_beat_frames,
+                self._song_downbeat_frames,
+                playback_rate,
+            )
 
     def _mix_click_frames(
         self,
@@ -638,14 +736,20 @@ class StemMixerEngine(QObject):
             )
 
     @staticmethod
-    def _create_beat_click(sample_rate_hz: int) -> NDArray[np.float32]:
+    def _create_beat_click(
+        sample_rate_hz: int,
+        *,
+        fundamental_hz: float = 920.0,
+        overtone_hz: float = 1_480.0,
+        gain: float = 1.0,
+    ) -> NDArray[np.float32]:
         """合成清晰的木鱼感短音，不改变原伴奏增益。"""
         frame_count = max(1, round(sample_rate_hz * 0.055))
         time = np.arange(frame_count, dtype=np.float32) / sample_rate_hz
         envelope = np.exp(-time * 52.0)
-        fundamental = np.sin(2.0 * np.pi * 920.0 * time)
-        overtone = np.sin(2.0 * np.pi * 1_480.0 * time + 0.35)
-        click = envelope * (0.62 * fundamental + 0.25 * overtone)
+        fundamental = np.sin(2.0 * np.pi * fundamental_hz * time)
+        overtone = np.sin(2.0 * np.pi * overtone_hz * time + 0.35)
+        click = envelope * (0.62 * fundamental + 0.25 * overtone) * gain
         # 首帧保留明确瞬态；否则强伴奏中的短正弦容易被最终削波掩盖。
         click[0] = -0.9
         np.clip(click, -0.9, 0.9, out=click)

@@ -3,12 +3,16 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from PySide6.QtCore import QSettings
 
 from dxband.analysis.chord_notation import valid_display_mode
 from dxband.constants import MUSICIAN_FONT_SIZE_MIN, TrackKind
 from dxband.services.application_paths import default_library_root
+
+MetronomeMode = Literal["off", "count_in", "full"]
+METRONOME_MODES: tuple[MetronomeMode, ...] = ("off", "count_in", "full")
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,14 +243,33 @@ class SettingsService:
         self.settings.setValue(f"web/{display}_enabled", enabled)
         self.settings.sync()
 
+    def load_metronome_mode(self) -> MetronomeMode:
+        """读取拍子机模式（关闭 / 引导 / 全曲），兼容旧版引导拍子声设置。"""
+        raw = str(self.settings.value("playback/metronome_mode", "") or "").strip()
+        if raw == "count_in":
+            return "count_in"
+        if raw == "full":
+            return "full"
+        if raw == "off":
+            return "off"
+        legacy = self._to_bool(self.settings.value("playback/beat_prompt_sound_enabled", False))
+        return "count_in" if legacy else "off"
+
+    def save_metronome_mode(self, mode: MetronomeMode) -> None:
+        """保存拍子机模式。"""
+        if mode not in METRONOME_MODES:
+            raise ValueError(f"无效的拍子机模式：{mode}")
+        self.settings.setValue("playback/metronome_mode", mode)
+        self.settings.setValue("playback/beat_prompt_sound_enabled", mode != "off")
+        self.settings.sync()
+
     def load_beat_prompt_sound_enabled(self) -> bool:
-        """读取引导拍子声开关，沿用原设置键以保留用户选择。"""
-        return self._to_bool(self.settings.value("playback/beat_prompt_sound_enabled", False))
+        """兼容旧接口：拍子机非关闭状态即视为开启。"""
+        return self.load_metronome_mode() != "off"
 
     def save_beat_prompt_sound_enabled(self, enabled: bool) -> None:
-        """保存引导拍子声开关。"""
-        self.settings.setValue("playback/beat_prompt_sound_enabled", enabled)
-        self.settings.sync()
+        """兼容旧接口：按开启/关闭映射到引导或关闭模式。"""
+        self.save_metronome_mode("count_in" if enabled else "off")
 
     def load_mixer_settings(self) -> MixerSettings:
         """读取跨歌曲共用的音轨静音和主音量。"""

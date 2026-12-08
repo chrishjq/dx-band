@@ -79,6 +79,7 @@ from dxband.ui.services.background_video_library import (
 from dxband.ui.services.settings_service import (
     ApplicationSettings,
     BackgroundVideoSettings,
+    MetronomeMode,
     SettingsService,
 )
 
@@ -234,8 +235,8 @@ class MainWindow(QMainWindow):
         )
         if previous_output_device is not None and settings.audio_output_device is None:
             self.settings_page.show_status("原音频输出设备已断开，已切换为系统默认设备")
-        self.playback_page.set_beat_prompt_sound_enabled(
-            self.settings_service.load_beat_prompt_sound_enabled()
+        self.playback_page.set_metronome_mode(
+            self.settings_service.load_metronome_mode()
         )
         singer_display = self.settings_service.load_singer_display_settings()
         self.playback_page.set_singer_display_options(
@@ -311,7 +312,7 @@ class MainWindow(QMainWindow):
         self.settings_page.background_video_delete_requested.connect(self._delete_background_video)
         self.settings_page.audience_font_changed.connect(self._audience_font_changed)
         self.playback_page.audience_font_changed.connect(self._audience_font_changed)
-        self.playback_page.beat_prompt_sound_changed.connect(self._beat_prompt_sound_changed)
+        self.playback_page.metronome_mode_changed.connect(self._metronome_mode_changed)
         self.playback_page.singer_display_options_changed.connect(
             self._singer_display_options_changed
         )
@@ -859,19 +860,29 @@ class MainWindow(QMainWindow):
             self.playback_page.set_auto_play_next(not enabled)
             self.playback_page.show_status(f"保存自动播放设置失败：{exc}")
 
-    def _beat_prompt_sound_changed(self, enabled: bool) -> None:
-        try:
-            self.settings_service.save_beat_prompt_sound_enabled(enabled)
-            self.playback_controller.apply_beat_prompt_sound_enabled(enabled)
-        except Exception as exc:
-            self.playback_page.set_beat_prompt_sound_enabled(not enabled)
-            self.playback_page.show_status(f"保存引导拍子声设置失败：{exc}")
+    def _metronome_mode_changed(self, mode: str) -> None:
+        previous = self.settings_service.load_metronome_mode()
+        if mode == "off":
+            typed_mode: MetronomeMode = "off"
+        elif mode == "count_in":
+            typed_mode = "count_in"
+        elif mode == "full":
+            typed_mode = "full"
+        else:
             return
-        self.playback_page.show_status(
-            "引导拍子声已开启；打开乐手屏时，从歌曲开头播放前响两小节"
-            if enabled
-            else "引导拍子声已关闭"
-        )
+        try:
+            self.settings_service.save_metronome_mode(typed_mode)
+            self.playback_controller.apply_metronome_mode(typed_mode)
+        except Exception as exc:
+            self.playback_page.set_metronome_mode(previous)
+            self.playback_page.show_status(f"保存拍子机设置失败：{exc}")
+            return
+        messages = {
+            "off": "拍子机已关闭",
+            "count_in": "拍子机已设为引导模式；打开乐手屏时，从歌曲开头播放前响两小节",
+            "full": "拍子机已设为全曲模式；打开乐手屏时，两小节引导后全程随小节拍点打拍",
+        }
+        self.playback_page.show_status(messages[typed_mode])
 
     def _singer_display_options_changed(self, beat_lights: bool, music_info: bool) -> None:
         self.playback_controller.apply_singer_display_options(beat_lights, music_info)

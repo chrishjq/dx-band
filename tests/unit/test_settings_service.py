@@ -161,10 +161,24 @@ def test_beat_prompt_sound_is_disabled_by_default_and_persisted(tmp_path: Path) 
     service = SettingsService(QSettings(str(settings_path), QSettings.Format.IniFormat))
 
     assert not service.load_beat_prompt_sound_enabled()
+    assert service.load_metronome_mode() == "off"
     service.save_beat_prompt_sound_enabled(True)
 
     reopened = SettingsService(QSettings(str(settings_path), QSettings.Format.IniFormat))
     assert reopened.load_beat_prompt_sound_enabled()
+    assert reopened.load_metronome_mode() == "count_in"
+
+    reopened.save_metronome_mode("full")
+    reopened_full = SettingsService(QSettings(str(settings_path), QSettings.Format.IniFormat))
+    assert reopened_full.load_metronome_mode() == "full"
+    assert reopened_full.load_beat_prompt_sound_enabled()
+
+    # Legacy INI with only beat_prompt_sound_enabled=true migrates to count_in.
+    legacy_path = tmp_path / "legacy-prompt.ini"
+    legacy_qsettings = QSettings(str(legacy_path), QSettings.Format.IniFormat)
+    legacy_qsettings.setValue("playback/beat_prompt_sound_enabled", True)
+    legacy_qsettings.sync()
+    assert SettingsService(legacy_qsettings).load_metronome_mode() == "count_in"
 
 
 def test_background_video_settings_are_persisted_and_invalid_mode_falls_back(
