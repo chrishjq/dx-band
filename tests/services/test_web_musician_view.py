@@ -6,7 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from dxband.creation.package_validator import SongPackageValidator
+from dxband.models.bass import BassNote, BassScoreDocument
 from dxband.models.chord import ChordSegment, ChordTimeline
+from dxband.models.drum import DrumHit, DrumScoreDocument
 from dxband.models.lyric import LyricLine, LyricsDocument, WordTiming
 from dxband.models.melody import (
     MelodyBar,
@@ -1150,3 +1152,82 @@ def test_monophonic_deduplication_prefers_lyric_linked_vocal_note(
 
     assert len(beats[0]["melody_notes"]) == 1
     assert beats[0]["melody_notes"][0]["midi"] == 64
+
+
+def test_web_musician_view_attaches_aligned_drum_and_bass_events(
+    package_factory: object,
+) -> None:
+    assert callable(package_factory)
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    bars = [
+        MelodyBar(
+            start_ms=0,
+            end_ms=2000,
+            beat_times_ms=[0, 500, 1000, 1500],
+            start_16th=0,
+            end_16th=16,
+        )
+    ]
+    melody = MelodyDocument(
+        tonic_midi=60,
+        coverage_end_ms=2000,
+        bars=bars,
+    )
+    drums = DrumScoreDocument(
+        hits=[
+            DrumHit(at_ms=0, start_16th=0, pieces=["kick", "hihat"], velocity=0.9),
+            DrumHit(at_ms=250, start_16th=2, pieces=["hihat"], velocity=0.6),
+            DrumHit(at_ms=500, start_16th=4, pieces=["snare", "hihat"], velocity=0.85),
+        ]
+    )
+    bass = BassScoreDocument(
+        notes=[
+            BassNote(
+                start_ms=0,
+                end_ms=500,
+                midi=28,
+                string=4,
+                fret=0,
+                start_16th=0,
+                duration_16ths=4,
+            ),
+            BassNote(
+                start_ms=750,
+                end_ms=1000,
+                midi=33,
+                string=3,
+                fret=0,
+                start_16th=6,
+                duration_16ths=2,
+            ),
+        ]
+    )
+    package = replace(package, melody=melody, drums=drums, bass=bass)
+
+    payload = build_web_musician_song(package, "degree")
+
+    assert payload["has_drums"] is True
+    assert payload["has_bass"] is True
+    assert payload["bass_key"] == 0
+    assert payload["bass_tonic_midi"] in (24, 36)
+    beats = payload["rows"][0]["beats"]
+    assert beats[0]["drum_events"] == [
+        {"step": 0, "pieces": ["kick", "hihat"], "velocity": 0.9},
+        {"step": 2, "pieces": ["hihat"], "velocity": 0.6},
+    ]
+    assert beats[1]["drum_events"] == [
+        {"step": 0, "pieces": ["snare", "hihat"], "velocity": 0.85},
+    ]
+    assert beats[0]["bass_events"] == [
+        {"step": 0, "duration_16ths": 4, "midi": 28, "string": 4, "fret": 0},
+    ]
+    assert beats[1]["bass_events"] == [
+        {"step": 2, "duration_16ths": 2, "midi": 33, "string": 3, "fret": 0},
+    ]
+    assert beats[0]["bass_jianpu_events"][0]["kind"] == "note"
+    assert beats[0]["bass_jianpu_events"][0]["midi"] == 28
+    assert beats[0]["bass_jianpu_events"][0]["duration_16ths"] == 4
+    assert [ev["kind"] for ev in beats[1]["bass_jianpu_events"]] == ["rest", "note"]
+    assert beats[1]["bass_jianpu_events"][0]["duration_16ths"] == 2
+    assert beats[1]["bass_jianpu_events"][1]["midi"] == 33
+    assert beats[2]["bass_rest"] is True

@@ -11,7 +11,9 @@ from dxband.creation.package_validator import (
     PackageValidationError,
     SongPackageValidator,
 )
+from dxband.models.bass import BassNote, BassScoreDocument
 from dxband.models.chord import ChordSegment, ChordTimeline
+from dxband.models.drum import DrumHit, DrumScoreDocument
 from dxband.services.atomic_file_service import atomic_write_json
 
 
@@ -109,3 +111,44 @@ def test_internal_track_symlink_is_rejected(package_factory: Callable[[], Path])
 
     with pytest.raises(PackageValidationError, match="track must not be a symbolic link"):
         SongPackageValidator().validate(package_root, verify_media=False)
+
+
+def test_optional_drum_and_bass_scores_are_loaded_and_validated(
+    package_factory: Callable[[], Path],
+) -> None:
+    root = package_factory()
+    atomic_write_json(
+        root / "drums.json",
+        DrumScoreDocument(hits=[DrumHit(at_ms=0, start_16th=0, pieces=["kick"])]),
+    )
+    atomic_write_json(
+        root / "bass.json",
+        BassScoreDocument(
+            notes=[
+                BassNote(
+                    start_ms=0,
+                    end_ms=500,
+                    midi=28,
+                    string=4,
+                    fret=0,
+                    start_16th=0,
+                    duration_16ths=4,
+                )
+            ]
+        ),
+    )
+
+    package = SongPackageValidator().validate(root, verify_media=False)
+    assert package.drums is not None
+    assert package.drums.hits[0].pieces == ["kick"]
+    assert package.bass is not None
+    assert package.bass.notes[0].fret == 0
+
+    # Out-of-duration drum hit degrades gracefully to None with a warning.
+    atomic_write_json(
+        root / "drums.json",
+        DrumScoreDocument(hits=[DrumHit(at_ms=package.config.duration_ms + 500, pieces=["snare"])]),
+    )
+    warned = SongPackageValidator().validate(root, verify_media=False)
+    assert warned.drums is None
+    assert any("drums.json" in warning for warning in warned.warnings)

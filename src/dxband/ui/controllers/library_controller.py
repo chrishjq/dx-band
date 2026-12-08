@@ -187,6 +187,7 @@ class LibraryController(QObject):
                 if self._edit_dialog is not None:
                     self._edit_dialog.apply_full_reanalysis(
                         value.score, value.lyrics, value.melody,
+                        drums=value.drums, bass=value.bass,
                     )
             elif event == "full_analysis_failed":
                 message = public_message(str(value), "请检查音频和模型")
@@ -450,6 +451,12 @@ class LibraryController(QObject):
         vocals = resolve_package_path(
             package.root, package.config.audio.tracks[TrackKind.VOCALS].file,
         )
+        drums_path = resolve_package_path(
+            package.root, package.config.audio.tracks[TrackKind.DRUMS].file,
+        )
+        bass_path = resolve_package_path(
+            package.root, package.config.audio.tracks[TrackKind.BASS].file,
+        )
         cancellation = CancellationToken()
         language = timing_language(package.lyrics.language, reference)
         reference = reference.model_copy(update={"language": language})
@@ -481,6 +488,7 @@ class LibraryController(QObject):
             return assemble_song_analysis(
                 score_output, solo_output, beat_output / "beat_this.json",
                 reference, package.config.duration_ms, asr_output=asr_output,
+                drums_path=drums_path, bass_path=bass_path,
             )
 
     def _reanalyze_music_in_background(
@@ -512,6 +520,8 @@ class LibraryController(QObject):
                 value.lyrics.beats_per_bar,
                 chords=value.chords,
                 melody=value.melody,
+                drums=value.drums,
+                bass=value.bass,
             )
         except Exception as exc:
             self.page.show_error(f"保存歌曲修改失败：{exc}")

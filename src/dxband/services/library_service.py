@@ -16,7 +16,9 @@ from dxband.creation.package_validator import (
     SongPackage,
     SongPackageValidator,
 )
+from dxband.models.bass import BassScoreDocument
 from dxband.models.chord import ChordTimeline
+from dxband.models.drum import DrumScoreDocument
 from dxband.models.lyric import LyricsDocument
 from dxband.models.melody import MelodyDocument
 from dxband.models.song import MusicalConfig, SongConfig
@@ -99,6 +101,8 @@ class LibraryService:
         beats_per_bar: int | None = None,
         chords: ChordTimeline | None = None,
         melody: MelodyDocument | None = None,
+        drums: DrumScoreDocument | None = None,
+        bass: BassScoreDocument | None = None,
     ) -> SongPackage:
         """Save song data and optional chords, restoring all files on failure."""
         if package.root.resolve().parent != self.root:
@@ -156,11 +160,21 @@ class LibraryService:
             or any(bar.end_ms > package.config.duration_ms for bar in melody.bars)
         ):
             raise ValueError("存在超出歌曲时长的简谱音符或小节")
+        if drums is not None and any(
+            hit.at_ms > package.config.duration_ms for hit in drums.hits
+        ):
+            raise ValueError("存在超出歌曲时长的鼓谱事件")
+        if bass is not None and any(
+            note.end_ms > package.config.duration_ms for note in bass.notes
+        ):
+            raise ValueError("存在超出歌曲时长的贝斯音符")
 
         song_path = package.root / "song.json"
         lyrics_path = package.root / "lyrics.json"
         chords_path = package.root / "chords.json"
         melody_path = package.root / "melody.json"
+        drums_path = package.root / "drums.json"
+        bass_path = package.root / "bass.json"
         previous_chords = (
             chords_path.read_bytes()
             if chords is not None and chords_path.is_file()
@@ -171,6 +185,16 @@ class LibraryService:
             if melody is not None and melody_path.is_file()
             else None
         )
+        previous_drums = (
+            drums_path.read_bytes()
+            if drums is not None and drums_path.is_file()
+            else None
+        )
+        previous_bass = (
+            bass_path.read_bytes()
+            if bass is not None and bass_path.is_file()
+            else None
+        )
         try:
             atomic_write_json(song_path, updated_config)
             atomic_write_json(lyrics_path, updated_document)
@@ -178,6 +202,10 @@ class LibraryService:
                 atomic_write_json(chords_path, chords)
             if melody is not None:
                 atomic_write_json(melody_path, melody)
+            if drums is not None:
+                atomic_write_json(drums_path, drums)
+            if bass is not None:
+                atomic_write_json(bass_path, bass)
             return self.validator.validate(
                 package.root,
                 verify_media=False,
@@ -196,6 +224,62 @@ class LibraryService:
                     melody_path.unlink(missing_ok=True)
                 else:
                     melody_path.write_bytes(previous_melody)
+            if drums is not None:
+                if previous_drums is None:
+                    drums_path.unlink(missing_ok=True)
+                else:
+                    drums_path.write_bytes(previous_drums)
+            if bass is not None:
+                if previous_bass is None:
+                    bass_path.unlink(missing_ok=True)
+                else:
+                    bass_path.write_bytes(previous_bass)
+            raise
+
+    def update_rhythm_scores(
+        self,
+        package: SongPackage,
+        drums: DrumScoreDocument | None,
+        bass: BassScoreDocument | None,
+    ) -> SongPackage:
+        """Persist drums.json and bass.json atomically without touching song.json/lyrics.json."""
+        if package.root.resolve().parent != self.root:
+            raise ValueError("歌曲目录不在当前歌曲库中")
+        if drums is not None and any(hit.at_ms > package.config.duration_ms for hit in drums.hits):
+            raise ValueError("存在超出歌曲时长的鼓谱事件")
+        if bass is not None and any(
+            note.end_ms > package.config.duration_ms for note in bass.notes
+        ):
+            raise ValueError("存在超出歌曲时长的贝斯音符")
+        drums_path = package.root / "drums.json"
+        bass_path = package.root / "bass.json"
+        previous_drums = (
+            drums_path.read_bytes() if drums is not None and drums_path.is_file() else None
+        )
+        previous_bass = (
+            bass_path.read_bytes() if bass is not None and bass_path.is_file() else None
+        )
+        try:
+            if drums is not None:
+                atomic_write_json(drums_path, drums)
+            if bass is not None:
+                atomic_write_json(bass_path, bass)
+            return self.validator.validate(
+                package.root,
+                verify_media=False,
+                verify_hashes=False,
+            )
+        except Exception:
+            if drums is not None:
+                if previous_drums is None:
+                    drums_path.unlink(missing_ok=True)
+                else:
+                    drums_path.write_bytes(previous_drums)
+            if bass is not None:
+                if previous_bass is None:
+                    bass_path.unlink(missing_ok=True)
+                else:
+                    bass_path.write_bytes(previous_bass)
             raise
 
     def update_chords(self, package: SongPackage, timeline: ChordTimeline) -> SongPackage:

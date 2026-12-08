@@ -78,6 +78,31 @@
     }
     .chord-key-select.active { background: var(--accent); color: #17130a; color-scheme: light; }
     .chord-key-select:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+    .instrument-modes {
+      display: inline-flex; height: 34px; border: 1px solid var(--line);
+      border-radius: 9px; background: rgba(255, 255, 255, .025); flex: 0 0 auto; overflow: hidden;
+    }
+    .instrument-option {
+      padding: 0 11px; border: 0; border-right: 1px solid var(--line);
+      background: transparent; color: var(--muted); cursor: pointer; touch-action: manipulation;
+      font-size: 13px; font-weight: 650; white-space: nowrap;
+    }
+    .instrument-option:last-child { border-right: 0; }
+    .instrument-option[aria-pressed="true"] { background: var(--accent); color: #17130a; }
+    .instrument-option:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+    .chord-modes[hidden] { display: none; }
+    .more-tools { position: relative; flex: 0 0 auto; }
+    .more-tools-trigger { min-width: 34px; padding: 0 10px; font-weight: 700; letter-spacing: .04em; }
+    .more-tools-trigger[aria-expanded="true"] { background: var(--accent-soft); border-color: rgba(255, 209, 102, .45); color: var(--accent); }
+    .more-menu {
+      position: absolute; top: calc(100% + 8px); right: 0; z-index: 20; min-width: 156px; padding: 8px;
+      border: 1px solid rgba(255, 255, 255, .14); border-radius: 12px;
+      background: rgba(15, 21, 31, .97); box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+      display: flex; flex-direction: column; gap: 6px; backdrop-filter: blur(18px);
+    }
+    .more-menu[hidden] { display: none; }
+    .more-menu-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .more-menu-item { width: 100%; text-align: center; }
     .stage {
       position: relative; min-height: 0; overflow-x: hidden; overflow-y: scroll;
       overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
@@ -108,8 +133,56 @@
       transition: background .18s ease, border-color .18s ease;
     }
     .score-row.has-melody { padding-top: 22px; }
+    .score-row.has-rhythm { padding-top: 22px; }
     .score-row.has-meter { padding-top: 47px; }
     .has-melody .beat-cell { grid-template-rows: minmax(calc(38px * var(--font-scale)), auto) calc(82px * var(--font-scale)) minmax(30px, auto); }
+    .score-row.mode-drums .beat-cell { grid-template-rows: calc(82px * var(--font-scale)) minmax(30px, auto); }
+    .score-row.has-rhythm .bar-measure { border-left: 0; padding-left: 0; padding-right: 0; }
+    .score-row.has-rhythm .bar-measure::after {
+      content: ''; position: absolute; top: var(--measure-line-top, 0px); left: 0;
+      height: var(--measure-line-height, 0px); border-left: 1px solid rgba(255, 255, 255, .24);
+      pointer-events: none; z-index: 3;
+    }
+    .score-row.has-rhythm .beat-cell { padding-left: 0; padding-right: 0; }
+    .score-banner {
+      margin: 0 20px 10px; padding: 8px 14px; border: 1px solid rgba(255, 209, 102, .25);
+      border-radius: 9px; background: rgba(255, 209, 102, .07); color: #d6deeb;
+      font-size: 13px; text-align: center;
+    }
+    .rhythm-cell {
+      position: relative; min-width: 0; width: 100%; height: calc(76px * var(--font-scale));
+      align-self: end; overflow: visible;
+    }
+    .rhythm-staff { position: relative; width: 100%; height: 100%; }
+    .staff-lines { position: absolute; inset: 0; pointer-events: none; }
+    .staff-line { position: absolute; left: 0; right: 0; height: 1px; background: rgba(255, 255, 255, .22); }
+    .staff-clef {
+      position: absolute; left: 6px; top: 53%; transform: translateY(-50%); z-index: 3;
+      color: #9aa6b8; font-weight: 800; pointer-events: none;
+    }
+    .staff-clef.drum-clef { display: flex; gap: 3.5px; height: 22.2%; align-items: center; top: 52.8%; }
+    .staff-clef.drum-clef i { display: block; width: 3.5px; height: 100%; background: currentColor; border-radius: 1px; }
+    .notation-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 1; }
+    .drum-head { position: absolute; transform: translate(-50%, -50%); z-index: 2; line-height: 1; pointer-events: none; }
+    .drum-head.circle {
+      width: calc(9px * var(--font-scale)); height: calc(7px * var(--font-scale)); border-radius: 50%;
+      background: #e8eef7; transform: translate(-50%, -50%) rotate(-12deg);
+    }
+    .drum-head.cross {
+      color: #ffd166; font-size: calc(13px * var(--font-scale)); font-weight: 800;
+      font-family: ui-monospace, Menlo, monospace;
+    }
+    .drum-head.open-ring {
+      width: calc(6px * var(--font-scale)); height: calc(6px * var(--font-scale));
+      border: 1.5px solid #ffd166; border-radius: 50%;
+    }
+    .drum-head.ghost { opacity: .55; }
+    .drum-head.accent { filter: drop-shadow(0 0 3px rgba(255, 209, 102, .45)); }
+    .rhythm-rest {
+      position: absolute; left: 50%; top: 52%; transform: translate(-50%, -50%); z-index: 2;
+      color: rgba(174, 181, 192, .45); font-size: calc(15px * var(--font-scale));
+      font-family: Georgia, serif; pointer-events: none;
+    }
     .melody-cell {
       min-width: 0; width: 100%; height: calc(76px * var(--font-scale)); display: flex; align-items: flex-start;
       justify-content: center; gap: 2px; padding-top: calc(16px * var(--font-scale)); align-self: end; overflow: visible;
@@ -271,26 +344,32 @@
       .chord-modes { height: 32px; }
       .chord-mode-option { min-width: 38px; padding: 0 6px; font-size: 12px; }
       .chord-key-select { min-width: 66px; padding-left: 5px; padding-right: 16px; font-size: 12px; }
+      .instrument-modes { height: 32px; }
+      .instrument-option { padding: 0 7px; font-size: 12px; }
       .score { padding-left: 2vw; padding-right: 2vw; }
       .score-row { min-height: 0; padding: 6px 7px; }
-      .score-row.has-melody { padding-top: 20px; }
+      .score-row.has-melody, .score-row.has-rhythm { padding-top: 20px; }
       .score-row.has-meter { padding-top: 36px; }
       .beat-cell { padding-left: 3px; padding-right: 3px; }
       .has-melody .beat-cell {
         grid-template-rows: minmax(calc(30px * var(--font-scale)), auto)
           calc(48px * var(--font-scale)) minmax(24px, auto);
       }
+      .score-row.mode-drums .beat-cell {
+        grid-template-rows: calc(52px * var(--font-scale)) minmax(24px, auto);
+      }
       .melody-cell { height: calc(46px * var(--font-scale)); padding-top: calc(8px * var(--font-scale)); }
+      .rhythm-cell { height: calc(48px * var(--font-scale)); }
       .chords { min-height: calc(28px * var(--font-scale)); }
     }
-    @media (max-width: 360px) {
+    @media (max-width: 480px) {
       .header-controls .transport { display: none; }
-      .header-controls .chord-modes { margin-left: auto; }
+      .header-controls .instrument-modes { margin-right: auto; }
     }
     @media (min-width: 700px) and (max-width: 1279px) and (min-height: 600px) {
       .score { padding-left: 2vw; padding-right: 2vw; }
       .score-row { min-height: 0; padding: 6px 4px; }
-      .score-row.has-melody { padding-top: 16px; }
+      .score-row.has-melody, .score-row.has-rhythm { padding-top: 16px; }
       .score-row.has-meter { padding-top: 35px; }
       .bar-measure { padding-left: 2px; padding-right: 2px; }
       .beat-cell { padding-left: 1px; padding-right: 1px; }
@@ -298,51 +377,68 @@
         grid-template-rows: minmax(calc(28px * var(--font-scale)), auto)
           calc(46px * var(--font-scale)) minmax(22px, auto);
       }
+      .score-row.mode-drums .beat-cell {
+        grid-template-rows: calc(50px * var(--font-scale)) minmax(22px, auto);
+      }
       .chords { font-size: calc(clamp(10px, 1.25vw, 16px) * var(--font-scale)); }
       .chord-token { padding: 1px 2px 2px; border-radius: 5px; }
       .melody-cell { height: calc(44px * var(--font-scale)); padding-top: calc(8px * var(--font-scale)); font-size: calc(clamp(11px, 1.4vw, 17px) * var(--font-scale)); }
+      .rhythm-cell { height: calc(46px * var(--font-scale)); }
       .lyrics { font-size: var(--fitted-lyric-size, calc(clamp(13px, calc(1.5vw + 2px), 18px) * var(--font-scale))); }
     }
     @media (orientation: portrait) and (min-width: 681px) {
       .score-row { min-height: calc(90px * var(--font-scale)); }
     }
-    .pdf-export { --font-scale: .78 !important; }
+    .pdf-export { --font-scale: .72 !important; }
     .pdf-export .score {
-      width: 190mm; max-width: none; padding: 0; will-change: auto;
+      width: 194mm; max-width: none; padding: 0; will-change: auto;
     }
     .pdf-export .stage { overflow: visible; }
     .pdf-export .follow-button { display: none; }
     .pdf-export .scroll-rail { display: none; }
-    .pdf-export .score-row { padding: 6px 2px 3px; min-height: 48px; }
-    .pdf-export .score-row.has-melody { padding-top: 12px; }
-    .pdf-export .score-row.has-meter { padding-top: 38px; }
-    .pdf-export .meter-label { color: #4d5561; background: #f3f4f6; border-color: #9ca3af; }
+    .pdf-export .score-row { padding: 2px 1px 1px; min-height: 0; }
+    .pdf-export .score-row.has-melody, .pdf-export .score-row.has-rhythm { padding-top: 4px; }
+    .pdf-export .score-row.has-meter { padding-top: 18px; }
+    .pdf-export .meter-label { top: -15px; padding: 1px 3px; font-size: 9px; color: #4d5561; background: #f3f4f6; border-color: #9ca3af; }
     .pdf-export .beat-cell {
-      padding: 0 1px; grid-template-rows: 22px 20px;
+      padding: 0 1px; grid-template-rows: 18px 17px;
     }
-    .pdf-export .has-melody .beat-cell { grid-template-rows: 22px 38px 20px; }
-    .pdf-export .chords { min-height: 20px; font-size: 12px; }
+    .pdf-export .has-melody .beat-cell { grid-template-rows: 18px 30px 17px; }
+    .pdf-export .score-row.mode-drums .beat-cell { grid-template-rows: 34px 17px; }
+    .pdf-export .chords { min-height: 17px; font-size: 11px; }
     .pdf-export .chord-token { padding: 1px 2px; border-radius: 4px; }
-    .pdf-export .melody-cell { height: 36px; padding-top: 7px; font-size: 13px; }
+    .pdf-export .melody-cell { height: 29px; padding-top: 5px; font-size: 12px; }
+    .pdf-export .rhythm-cell { height: 33px; }
     .pdf-export .melody-group { gap: 1px; max-width: none; flex-shrink: 0; }
     .pdf-export .pdf-bar-grid { grid-template-columns: repeat(var(--bar-columns), minmax(0, 1fr)); }
-    .pdf-export .bar-measure { border-left-color: #aab0ba; padding: 0 5px; }
-    .pdf-export .score-row.has-melody .bar-measure { border-left: 0; }
-    .pdf-export .score-row.has-melody .bar-measure::after {
-      content: ''; position: absolute; top: 22px; left: 0; height: 38px;
+    .pdf-export .bar-measure { border-left-color: #aab0ba; padding: 0 3px; }
+    .pdf-export .score-row.has-rhythm .bar-measure { padding: 0; }
+    .pdf-export .score-row.has-melody .bar-measure, .pdf-export .score-row.has-rhythm .bar-measure { border-left: 0; }
+    .pdf-export .score-row.has-melody .bar-measure::after, .pdf-export .score-row.has-rhythm .bar-measure::after {
+      content: ''; position: absolute; top: var(--measure-line-top, 18px); left: 0; height: var(--measure-line-height, 30px);
       border-left: 1px solid #aab0ba; pointer-events: none;
     }
+    .pdf-export .staff-line { background: #9ca3af; }
+    .pdf-export .staff-clef { left: 4px; color: #374151; }
+    .pdf-export .staff-clef.drum-clef { gap: 2.5px; }
+    .pdf-export .staff-clef.drum-clef i { width: 2.5px; }
+    .pdf-export .drum-head.circle { width: 6.5px; height: 5px; background: #111827; }
+    .pdf-export .drum-head.cross { font-size: 10px; color: #111827; }
+    .pdf-export .drum-head.open-ring { width: 4.5px; height: 4.5px; border-color: #111827; }
+    .pdf-export .rhythm-rest { font-size: 11px; color: #9ca3af; }
+    .pdf-export .notation-svg line, .pdf-export .notation-svg rect { stroke: #111827; fill: #111827; }
+    .pdf-export .score-banner { display: none; }
     .pdf-export .bar-measure.active { background: transparent; box-shadow: none; }
     .pdf-export .lyrics {
-      height: 20px; min-height: 20px; font-size: var(--fitted-lyric-size, 16px);
-      line-height: 20px;
+      height: 17px; min-height: 17px; font-size: var(--fitted-lyric-size, 13px);
+      line-height: 17px;
     }
-    .pdf-export .lyric-unit { line-height: 20px; }
+    .pdf-export .lyric-unit { line-height: 17px; }
     .pdf-header, .pdf-watermarks { display: none; }
-    @page { size: A4 portrait; margin: 10mm; }
+    @page { size: A4 portrait; margin: 8mm; }
     @media print {
       :root { color-scheme: light; --ink: #161c26; --muted: #4d5561; --accent: #7a4d00; }
-      html, body { width: 190mm; height: auto; overflow: visible; background: #fff !important; }
+      html, body { width: 194mm; height: auto; overflow: visible; background: #fff !important; }
       body { color: var(--ink); background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       .shell { display: block; height: auto; }
       header, .guide, .empty, .toast { display: none !important; }
@@ -362,7 +458,7 @@
       .pdf-header {
         position: relative; z-index: 1;
         display: grid; grid-template-columns: 54mm minmax(0, 1fr) 48mm; align-items: center;
-        gap: 5mm; min-height: 21mm; padding: 0 0 5mm; border-bottom: 1px solid #9ca3af;
+        gap: 4mm; min-height: 14mm; padding: 0 0 2.5mm; margin-bottom: 1.5mm; border-bottom: 1px solid #9ca3af;
       }
       .pdf-brand { display: flex; align-items: center; gap: 3mm; min-width: 0; }
       .pdf-logo { width: 14mm; height: 14mm; object-fit: contain; flex: 0 0 auto; }
@@ -425,13 +521,25 @@
       <div class="song-meta"><div id="songTitle" class="song-title">等待主控台</div><div id="songSubtitle" class="song-subtitle">网页乐手屏已就绪</div></div>
       <div class="header-controls">
         <div id="transport" class="transport">00:00 · 等待</div>
-        <button id="smaller" class="tool" aria-label="减小字号">A−</button>
-        <button id="larger" class="tool" aria-label="增大字号">A＋</button>
-        <button id="fullscreen" class="tool" type="button" aria-label="进入全屏" aria-pressed="false">全屏</button>
-        <button id="exportPdf" class="tool" type="button" aria-label="导出 PDF"><span class="export-label">导出 </span>PDF</button>
+        <div class="instrument-modes" role="group" aria-label="乐谱乐器">
+          <button class="instrument-option" type="button" data-instrument="keys" aria-pressed="true">键盘/吉他</button>
+          <button class="instrument-option" type="button" data-instrument="drums" aria-pressed="false">鼓</button>
+          <button class="instrument-option" type="button" data-instrument="bass" aria-pressed="false">贝斯</button>
+        </div>
         <div class="chord-modes" role="group" aria-label="和弦显示调式">
           <button class="chord-mode-option" type="button" data-chord-mode="degree" aria-pressed="true">级数</button>
           <select id="chordKeySelect" class="chord-key-select" aria-label="切换调式"><option value="" disabled selected>—</option></select>
+        </div>
+        <div class="more-tools">
+          <button id="moreToolsBtn" class="tool more-tools-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="moreMenu" aria-label="更多工具">⋯</button>
+          <div id="moreMenu" class="more-menu" hidden>
+            <div class="more-menu-row">
+              <button id="smaller" class="tool" type="button" aria-label="减小字号">A−</button>
+              <button id="larger" class="tool" type="button" aria-label="增大字号">A＋</button>
+            </div>
+            <button id="fullscreen" class="tool more-menu-item" type="button" aria-label="进入全屏" aria-pressed="false">全屏</button>
+            <button id="exportPdf" class="tool more-menu-item" type="button" aria-label="导出 PDF"><span class="export-label">导出 </span>PDF</button>
+          </div>
         </div>
       </div>
       <div id="status" class="status offline"><span>连接中</span></div>
@@ -452,11 +560,12 @@
   <script>
     (() => {
       const $ = (id) => document.getElementById(id);
-      const elements = { score: $('score'), empty: $('empty'), stage: $('stage'), scrollRail: $('scrollRail'), scrollThumb: $('scrollThumb'), followPlayback: $('followPlayback'), title: $('songTitle'), subtitle: $('songSubtitle'), pdfTitle: $('pdfSongTitle'), pdfArtist: $('pdfSongArtist'), pdfDetails: $('pdfSongDetails'), status: $('status'), transport: $('transport'), fullscreen: $('fullscreen'), exportPdf: $('exportPdf'), guide: $('guide'), guideRemaining: $('guideRemaining'), guideDots: $('guideDots'), toast: $('toast') };
+      const elements = { score: $('score'), empty: $('empty'), stage: $('stage'), scrollRail: $('scrollRail'), scrollThumb: $('scrollThumb'), followPlayback: $('followPlayback'), title: $('songTitle'), subtitle: $('songSubtitle'), pdfTitle: $('pdfSongTitle'), pdfArtist: $('pdfSongArtist'), pdfDetails: $('pdfSongDetails'), status: $('status'), transport: $('transport'), fullscreen: $('fullscreen'), exportPdf: $('exportPdf'), moreToolsBtn: $('moreToolsBtn'), moreMenu: $('moreMenu'), chordModes: document.querySelector('.chord-modes'), guide: $('guide'), guideRemaining: $('guideRemaining'), guideDots: $('guideDots'), toast: $('toast') };
       const pageParams = new URLSearchParams(location.search);
       const isLocalDisplay = pageParams.get('local') === '1';
       const isPdfPage = pageParams.get('pdf') === '1';
       const isOfflinePdfPage = isPdfPage && pageParams.get('offline') === '1';
+      const validInstrument = (value) => ['keys', 'drums', 'bass'].includes(value) ? value : 'keys';
       const state = { language: 'zh', song: null, display: { chord_mode: 'degree', offset_ms: 0 }, guide: { remaining: 0, total: 0 }, transport: { state: 'empty', position_ms: 0 }, receivedAt: performance.now(), rows: [], measures: [], chordTargets: [], renderRows: [], rowTops: [], rowHeights: [], stageHeight: 0, barsPerRow: 2 };
       const tr = (chinese, english) => state.language === 'en' ? english : chinese;
       const translateChrome = () => {
@@ -467,7 +576,12 @@
         $('larger').setAttribute('aria-label', tr('增大字号', 'Increase font size'));
         elements.exportPdf.setAttribute('aria-label', tr('导出 PDF', 'Export PDF'));
         elements.exportPdf.querySelector('.export-label').textContent = tr('导出 ', 'Export ');
-        document.querySelector('.chord-modes').setAttribute('aria-label', tr('和弦显示调式', 'Chord display mode'));
+        elements.moreToolsBtn.setAttribute('aria-label', tr('更多工具', 'More tools'));
+        document.querySelector('.instrument-modes').setAttribute('aria-label', tr('乐谱乐器', 'Score instrument'));
+        document.querySelector('[data-instrument="keys"]').textContent = tr('键盘/吉他', 'Keys/Guitar');
+        document.querySelector('[data-instrument="drums"]').textContent = tr('鼓', 'Drums');
+        document.querySelector('[data-instrument="bass"]').textContent = tr('贝斯', 'Bass');
+        elements.chordModes.setAttribute('aria-label', tr('和弦显示调式', 'Chord display mode'));
         document.querySelector('[data-chord-mode="degree"]').textContent = tr('级数', 'Degrees');
         $('chordKeySelect').setAttribute('aria-label', tr('切换调式', 'Change key'));
         elements.stage.setAttribute('aria-label', tr('乐谱，可上下滚动', 'Score, scroll vertically'));
@@ -481,6 +595,8 @@
       };
       let fontScale = Number(localStorage.getItem('dx-band-font-scale') || 1);
       let chordMode = localStorage.getItem('dx-band-chord-mode') || '';
+      let instrument = validInstrument(pageParams.get('instrument') || localStorage.getItem('dx-band-instrument') || 'keys');
+      window.dxBandGetInstrument = () => instrument;
       let selectedKeyMode = '';
       let selectedKeySong = '';
       let activeMeasure = null;
@@ -611,7 +727,7 @@
           };
           grid.style.setProperty('--fitted-lyric-size', `${size}px`);
           positionLyricUnits(false, grid);
-          while (size > 13 && crowded()) {
+          while (size > 10 && crowded()) {
             size -= 1;
             grid.style.setProperty('--fitted-lyric-size', `${size}px`);
             positionLyricUnits(false, grid);
@@ -683,13 +799,13 @@
         });
       };
       const positionMeasureLines = (scope = elements.score) => {
-        const positions = Array.from(scope.querySelectorAll('.score-row.has-melody .bar-measure'))
+        const positions = Array.from(scope.querySelectorAll('.score-row.has-melody .bar-measure, .score-row.has-rhythm .bar-measure'))
           .map((measure) => {
-            const melody = measure.querySelector('.melody-cell');
-            if (!melody) return null;
+            const content = measure.querySelector('.melody-cell, .rhythm-cell');
+            if (!content) return null;
             const barBounds = measure.getBoundingClientRect();
-            const melodyBounds = melody.getBoundingClientRect();
-            return {measure, top: melodyBounds.top - barBounds.top, height: melodyBounds.height};
+            const contentBounds = content.getBoundingClientRect();
+            return {measure, top: contentBounds.top - barBounds.top, height: contentBounds.height};
           }).filter(Boolean);
         positions.forEach(({measure, top, height}) => {
           measure.style.setProperty('--measure-line-top', `${top}px`);
@@ -800,7 +916,7 @@
             const right = run[run.length - 1].getBoundingClientRect().right - gridBounds.left;
             const line = document.createElement('span'); line.className = 'melody-beam-line';
             line.dataset.level = String(level);
-            if (run[0].classList.contains('melody-rest')) line.classList.add('rest-beam');
+            if (run.some((note) => note.classList.contains('melody-rest'))) line.classList.add('rest-beam');
             if (run.some((note) => note.classList.contains('needs-review'))) line.classList.add('needs-review');
             const inset = Math.min(3 * scale, Math.max(0, (right - left - 6) / 2));
             line.style.left = `${left + inset}px`; line.style.width = `${right - left - inset * 2}px`;
@@ -808,7 +924,7 @@
             grid.appendChild(line);
           };
           grid.querySelectorAll('.melody-group').forEach((group) => {
-            const notes = Array.from(group.querySelectorAll('.melody-note:not(.melody-rest)[data-duration16ths]'));
+            const notes = Array.from(group.querySelectorAll('.melody-note[data-duration16ths]'));
             if (!notes.length) return;
             if (group.classList.contains('melody-triplet')) {
               drawRun(notes, 1);
@@ -830,11 +946,6 @@
               });
               flush();
             });
-          });
-          grid.querySelectorAll('.melody-rest[data-duration16ths]').forEach((rest) => {
-            const duration = Number(rest.dataset.duration16ths);
-            if (duration < 4) drawRun([rest], 1);
-            if (duration < 2) drawRun([rest], 2);
           });
         });
       };
@@ -895,8 +1006,8 @@
         positionLyricUnits(true, scope);
         if (!pdfExporting) {
           spaceLiveLyrics(scope);
-          positionMeasureLines(scope);
         }
+        positionMeasureLines(scope);
         drawMelodyBeams(scope);
         drawMelodyTies(scope);
         if (scope === elements.score) measureRows();
@@ -1112,22 +1223,50 @@
         });
         updateChordModeControl();
       };
+      const updateInstrumentControl = () => {
+        instrument = validInstrument(instrument);
+        document.querySelectorAll('[data-instrument]').forEach((button) => {
+          button.setAttribute('aria-pressed', String(button.dataset.instrument === instrument));
+        });
+        elements.chordModes.hidden = instrument === 'drums';
+      };
+      const switchInstrument = (nextInstrument) => {
+        const normalized = validInstrument(nextInstrument);
+        if (normalized === instrument) return;
+        instrument = normalized;
+        localStorage.setItem('dx-band-instrument', instrument);
+        updateInstrumentControl();
+        updateSongDetails();
+        if (state.song) renderSong();
+      };
+      const setMoreMenuOpen = (open) => {
+        elements.moreMenu.hidden = !open;
+        elements.moreToolsBtn.setAttribute('aria-expanded', String(Boolean(open)));
+      };
       const updateSongDetails = () => {
         const song = state.song;
         if (!song) return;
-        const details = [`${tr('原KEY', 'Original key')} ${song.original_key || song.numbered_key}`, `${song.melody_bpm || song.bpm} BPM`];
-        const selected = selectedKeyDetails();
-        if (song.melody_reference) {
-          const transpose = selected?.transpose ?? song.melody_transpose;
-          const transposeLabel = Number.isInteger(transpose)
-            ? `${tr('（移调', ' (transpose ')}${transpose >= 0 ? '+' : ''}${transpose}${tr('）', ')')}`
-            : '';
-          details.push(`1=${song.melody_reference}${transposeLabel}`);
-        } else if (selected) {
-          details.splice(1, 0, `${tr('移调', 'Transpose ')}${selected.transpose >= 0 ? '+' : ''}${selected.transpose}`);
+        const details = [];
+        if (instrument === 'drums') details.push(tr('鼓谱', 'Drums'));
+        else if (instrument === 'bass') details.push(tr('贝斯简谱', 'Bass'));
+        if (instrument !== 'drums') {
+          details.push(`${tr('原KEY', 'Original key')} ${song.original_key || song.numbered_key}`);
         }
-        if (selected) {
-          details.splice(1, 0, `Capo ${selected.capo}`);
+        details.push(`${song.melody_bpm || song.bpm} BPM`);
+        if (instrument !== 'drums') {
+          const selected = selectedKeyDetails();
+          if (instrument === 'keys' && song.melody_reference) {
+            const transpose = selected?.transpose ?? song.melody_transpose;
+            const transposeLabel = Number.isInteger(transpose)
+              ? `${tr('（移调', ' (transpose ')}${transpose >= 0 ? '+' : ''}${transpose}${tr('）', ')')}`
+              : '';
+            details.push(`1=${song.melody_reference}${transposeLabel}`);
+          } else if (selected) {
+            details.push(`${tr('移调', 'Transpose ')}${selected.transpose >= 0 ? '+' : ''}${selected.transpose}`);
+          }
+          if (selected) {
+            details.push(`Capo ${selected.capo}`);
+          }
         }
         elements.subtitle.textContent = details.join(' · ');
         elements.pdfDetails.textContent = details.join('\n');
@@ -1232,20 +1371,140 @@
         };
         return rows.flatMap(splitIfCrowded);
       };
-      const buildPdfRows = (song) => {
-        const rows = buildRenderRows(song, 4);
-        const pdfBarWidth = 190 * 96 / 25.4 / 4;
-        const usableBarWidth = pdfBarWidth - 18;
-        return rows.flatMap((row) => {
-          if (row.layout !== 'bars' || row.bars.length < 3) return [row];
-          const dense = row.bars.some((bar) => {
-            const demand = lyricDemand(bar);
-            // Leave room for labels anchored to notes near beat and bar boundaries.
-            return demand.characters * 16 + demand.labels * 2 > usableBarWidth * .8;
-          });
-          if (!dense) return [row];
-          return [splitScoreRow(row, row.bars.slice(0, 2)), splitScoreRow(row, row.bars.slice(2))];
+      const buildPdfRows = (song) => buildRenderRows(song, 4);
+      const DRUM_STAFF_LINES = [22, 30, 38, 46, 54];
+      const DRUM_PIECE_Y = {
+        crash: 14,
+        open_hihat: 18,
+        hihat: 18,
+        ride: 22,
+        tom_high: 26,
+        snare: 34,
+        tom_mid: 38,
+        tom_low: 42,
+        kick: 50,
+      };
+      const STEP_X_PCT = [16, 39, 62, 85];
+      const CLEF_STEP_X_PCT = [28, 49, 70, 90];
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const buildStaffLines = (yValues) => {
+        const lines = document.createElement('div');
+        lines.className = 'staff-lines';
+        yValues.forEach((y) => {
+          const line = document.createElement('span');
+          line.className = 'staff-line';
+          line.style.top = `${(y / 72 * 100).toFixed(3)}%`;
+          lines.appendChild(line);
         });
+        return lines;
+      };
+      const addSvgLine = (svg, x1, y1, x2, y2, strokeWidth = 1.4) => {
+        const line = document.createElementNS(SVG_NS, 'line');
+        line.setAttribute('x1', String(x1));
+        line.setAttribute('y1', String(y1));
+        line.setAttribute('x2', String(x2));
+        line.setAttribute('y2', String(y2));
+        line.setAttribute('stroke', '#aeb8c6');
+        line.setAttribute('stroke-width', String(strokeWidth));
+        line.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.appendChild(line);
+      };
+      const addBeatBeams = (svg, positions, primaryY, secondaryY) => {
+        if (!positions.length) return;
+        const steps = positions.map((item) => item.step);
+        const spans = [];
+        for (let i = 0; i < steps.length; i += 1) {
+          const next = steps[i + 1];
+          const dur = next !== undefined ? next - steps[i] : 4 - steps[i];
+          spans.push({ step: steps[i], x: positions[i].x, dur: Math.max(1, dur) });
+        }
+        if (spans.length === 1 && spans[0].dur >= 4) return;
+        const drawBeamSegment = (x1, x2, y) => {
+          const rect = document.createElementNS(SVG_NS, 'rect');
+          const left = Math.min(x1, x2);
+          const width = Math.max(8, Math.abs(x2 - x1));
+          rect.setAttribute('x', String(left));
+          rect.setAttribute('y', String(y));
+          rect.setAttribute('width', String(width));
+          rect.setAttribute('height', '2.4');
+          rect.setAttribute('fill', '#aeb8c6');
+          svg.appendChild(rect);
+        };
+        if (spans.length > 1) {
+          drawBeamSegment(spans[0].x, spans[spans.length - 1].x, primaryY);
+        } else if (spans[0].dur < 4) {
+          drawBeamSegment(spans[0].x, Math.min(96, spans[0].x + 12), primaryY);
+        }
+        for (let i = 0; i < spans.length; i += 1) {
+          if (spans[i].dur >= 2) continue;
+          const next = spans[i + 1];
+          if (next && next.dur < 2 && next.step - spans[i].step === 1) {
+            drawBeamSegment(spans[i].x, next.x, secondaryY);
+          } else if (i === 0 || spans[i - 1].dur >= 2 || spans[i].step - spans[i - 1].step !== 1) {
+            const stub = spans[i].x > 65 ? spans[i].x - 10 : spans[i].x + 10;
+            drawBeamSegment(Math.min(spans[i].x, stub), Math.max(spans[i].x, stub), secondaryY);
+          }
+        }
+      };
+      const renderDrumBeat = (container, beat, showClef) => {
+        const staff = document.createElement('div');
+        staff.className = 'rhythm-staff drum-staff';
+        staff.appendChild(buildStaffLines(DRUM_STAFF_LINES));
+        if (showClef) {
+          const clef = document.createElement('span');
+          clef.className = 'staff-clef drum-clef';
+          clef.setAttribute('aria-hidden', 'true');
+          clef.innerHTML = '<i></i><i></i>';
+          staff.appendChild(clef);
+        }
+        const events = beat.drum_events || [];
+        if (!events.length) {
+          const rest = document.createElement('span');
+          rest.className = 'rhythm-rest';
+          rest.textContent = '𝄽';
+          rest.setAttribute('aria-label', tr('休止', 'Rest'));
+          staff.appendChild(rest);
+          container.appendChild(staff);
+          return;
+        }
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.classList.add('notation-svg');
+        svg.setAttribute('viewBox', '0 0 100 72');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        const xSlots = showClef ? CLEF_STEP_X_PCT : STEP_X_PCT;
+        const positions = [];
+        events.forEach((ev) => {
+          const step = clamp(Number(ev.step || 0), 0, 3);
+          const x = xSlots[step];
+          const velocity = Number(ev.velocity ?? 0.8);
+          const pieces = Array.isArray(ev.pieces) ? ev.pieces : [];
+          let maxY = 22;
+          pieces.forEach((piece) => {
+            const y = DRUM_PIECE_Y[piece] ?? 34;
+            maxY = Math.max(maxY, y);
+            const isCymbal = ['crash', 'open_hihat', 'hihat', 'ride'].includes(piece);
+            if (piece === 'crash') addSvgLine(svg, x - 8, y, x + 8, y, 1.2);
+            const head = document.createElement('span');
+            head.className = `drum-head ${isCymbal ? 'cross' : 'circle'}${velocity < 0.45 ? ' ghost' : velocity >= 0.85 ? ' accent' : ''}`;
+            head.style.left = `${x}%`;
+            head.style.top = `${(y / 72 * 100).toFixed(3)}%`;
+            if (isCymbal) head.textContent = '×';
+            head.dataset.piece = piece;
+            staff.appendChild(head);
+            if (piece === 'open_hihat') {
+              const ring = document.createElement('span');
+              ring.className = 'drum-head open-ring';
+              ring.style.left = `${x}%`;
+              ring.style.top = `${(11 / 72 * 100).toFixed(3)}%`;
+              staff.appendChild(ring);
+            }
+          });
+          addSvgLine(svg, x, 5, x, maxY, 1.4);
+          positions.push({ step, x });
+        });
+        addBeatBeams(svg, positions, 4, 8.5);
+        staff.appendChild(svg);
+        container.appendChild(staff);
       };
       const renderMelodyNotes = (container, events, key, tonicMidi, triplet = false) => {
         const group = document.createElement('span');
@@ -1342,14 +1601,37 @@
         updateSongDetails();
         elements.pdfTitle.textContent = song.title || '';
         elements.pdfArtist.textContent = song.artist || '';
+        if (isPdfPage) {
+          const pdfInstrumentNames = {
+            keys: tr('键盘吉他谱', 'Keys-Guitar'),
+            drums: tr('鼓谱', 'Drums'),
+            bass: tr('贝斯谱', 'Bass'),
+          };
+          document.title = `${song.title || tr('乐手谱', 'Score')}-${pdfInstrumentNames[instrument] || pdfInstrumentNames.keys}`;
+        }
         const fragment = document.createDocumentFragment();
+        if (instrument === 'drums' && !song.has_drums) {
+          const banner = document.createElement('div');
+          banner.className = 'score-banner';
+          banner.textContent = tr('鼓谱分析中或暂未生成，当前显示对齐的小节与歌词', 'Drum score is analyzing or unavailable; showing aligned bars and lyrics');
+          fragment.appendChild(banner);
+        } else if (instrument === 'bass' && !song.has_bass) {
+          const banner = document.createElement('div');
+          banner.className = 'score-banner';
+          banner.textContent = tr('贝斯谱分析中或暂未生成，当前显示对齐的和弦、小节与歌词', 'Bass score is analyzing or unavailable; showing aligned chords, bars and lyrics');
+          fragment.appendChild(banner);
+        }
         state.renderRows.forEach((data, index) => {
           const row = document.createElement('article');
           row.className = 'score-row'; row.dataset.index = String(index);
           const rowMeasures = [];
           if (data.layout === 'bars') {
-            const hasMelody = data.beats.some((beat) => beat.rest || beat.melody_events?.length || beat.melody_notes?.length || beat.melody_hold || beat.melody_gap);
+            const isDrums = instrument === 'drums';
+            const isBass = instrument === 'bass';
+            const hasBassNotation = isBass && data.beats.some((beat) => beat.bass_rest || beat.bass_jianpu_events?.length || beat.bass_events?.length || beat.bass_hold);
+            const hasMelody = (instrument === 'keys' && data.beats.some((beat) => beat.rest || beat.melody_events?.length || beat.melody_notes?.length || beat.melody_hold || beat.melody_gap)) || hasBassNotation;
             if (hasMelody) row.classList.add('has-melody');
+            if (isDrums) row.classList.add('has-rhythm', 'mode-drums');
             if (data.bars.some((bar) => bar.meter)) row.classList.add('has-meter');
             const grid = document.createElement('div'); grid.className = 'bar-grid';
             const scoreGrid = data.beats.some((beat) => beat.bar_start !== undefined);
@@ -1360,23 +1642,51 @@
               const cell = document.createElement('div');
               cell.className = `beat-cell${beat.bar_start === true || beat.bar_start === undefined && beatIndex % (song.beats_per_bar || 4) === 0 ? ' bar-start' : ''}${beat.rest ? ' rest' : ''}`;
               if (beat.start_16th !== undefined) cell.dataset.start16th = String(beat.start_16th);
-              const melody = document.createElement('div'); melody.className = 'melody-cell';
-              if (beat.melody_events?.length) renderMelodyNotes(melody, beat.melody_events, song.melody_key, song.melody_tonic_midi, beat.triplet === true);
-              else if (beat.rest) { const rest = document.createElement('span'); rest.className = 'melody-rest'; rest.textContent = '0'; melody.appendChild(rest); }
-              else if (beat.melody_notes?.length) renderMelodyNotes(melody, beat.melody_notes, song.melody_key, song.melody_tonic_midi);
-              else if (beat.melody_hold) { const hold = document.createElement('span'); hold.className = 'melody-hold'; hold.textContent = '—'; melody.appendChild(hold); }
-              else if (beat.melody_gap) { const gap = document.createElement('span'); gap.className = 'melody-gap'; gap.textContent = beat.melody_gap; melody.appendChild(gap); }
-              const chords = document.createElement('div'); chords.className = 'chords';
-              if (beat.chord_units?.length) { chords.classList.add('positioned-chords'); renderPositionedChords(chords, beat.chord_units); }
-              else renderChordLabels(chords, chordLabels(beat), ' · ');
-              const chordTarget = {node: chords, item: beat, separator: ' · ', labels: chordLabels(beat), keyChange: null};
-              if (beat.melody_key_change || beat.melody_key_change_label) {
-                const change = document.createElement('span'); change.className = 'melody-key-change';
-                change.textContent = beat.melody_key_change_label || beat.melody_key_change; chords.prepend(change);
-                chordTarget.keyChange = change;
+              const melody = document.createElement('div');
+              if (hasMelody) {
+                melody.className = 'melody-cell';
+                if (isBass) {
+                  const bassKey = song.bass_key ?? song.melody_key ?? 0;
+                  const bassTonic = song.bass_tonic_midi ?? 36;
+                  if (beat.bass_jianpu_events?.length) renderMelodyNotes(melody, beat.bass_jianpu_events, bassKey, bassTonic);
+                  else if (beat.bass_events?.length) {
+                    const fallbackEvents = beat.bass_events.map((ev) => ({
+                      kind: 'note',
+                      midi: ev.midi,
+                      start_16th: (beat.start_16th ?? 0) + Number(ev.step || 0),
+                      duration_16ths: ev.duration_16ths || 4,
+                    }));
+                    renderMelodyNotes(melody, fallbackEvents, bassKey, bassTonic);
+                  }
+                  else if (beat.bass_hold) { const hold = document.createElement('span'); hold.className = 'melody-hold'; hold.textContent = '—'; melody.appendChild(hold); }
+                  else if (beat.bass_rest || hasBassNotation) { const rest = document.createElement('span'); rest.className = 'melody-rest'; rest.textContent = '0'; melody.appendChild(rest); }
+                } else {
+                  if (beat.melody_events?.length) renderMelodyNotes(melody, beat.melody_events, song.melody_key, song.melody_tonic_midi, beat.triplet === true);
+                  else if (beat.rest) { const rest = document.createElement('span'); rest.className = 'melody-rest'; rest.textContent = '0'; melody.appendChild(rest); }
+                  else if (beat.melody_notes?.length) renderMelodyNotes(melody, beat.melody_notes, song.melody_key, song.melody_tonic_midi);
+                  else if (beat.melody_hold) { const hold = document.createElement('span'); hold.className = 'melody-hold'; hold.textContent = '—'; melody.appendChild(hold); }
+                  else if (beat.melody_gap) { const gap = document.createElement('span'); gap.className = 'melody-gap'; gap.textContent = beat.melody_gap; melody.appendChild(gap); }
+                }
               }
-              if (Object.values(beat.chord_modes || {}).some((labels) => labels.length)
-                  || beat.chords?.length) state.chordTargets.push(chordTarget);
+              const rhythm = document.createElement('div');
+              if (isDrums) {
+                rhythm.className = 'rhythm-cell drum-cell';
+                renderDrumBeat(rhythm, beat, beatIndex === 0);
+              }
+              let chords = null;
+              if (!isDrums) {
+                chords = document.createElement('div'); chords.className = 'chords';
+                if (beat.chord_units?.length) { chords.classList.add('positioned-chords'); renderPositionedChords(chords, beat.chord_units); }
+                else renderChordLabels(chords, chordLabels(beat), ' · ');
+                const chordTarget = {node: chords, item: beat, separator: ' · ', labels: chordLabels(beat), keyChange: null};
+                if (beat.melody_key_change || beat.melody_key_change_label) {
+                  const change = document.createElement('span'); change.className = 'melody-key-change';
+                  change.textContent = beat.melody_key_change_label || beat.melody_key_change; chords.prepend(change);
+                  chordTarget.keyChange = change;
+                }
+                if (Object.values(beat.chord_modes || {}).some((labels) => labels.length)
+                    || beat.chords?.length) state.chordTargets.push(chordTarget);
+              }
               const lyrics = document.createElement('div'); lyrics.className = 'lyrics';
               const units = beat.lyric_units || [];
               const anchored = units.length && units.every((unit) => unit.start_16th !== undefined)
@@ -1389,7 +1699,8 @@
                   lyrics.appendChild(token);
                 });
               } else lyrics.textContent = beat.lyrics || '';
-              if (hasMelody) cell.append(chords, melody, lyrics);
+              if (isDrums) cell.append(rhythm, lyrics);
+              else if (hasMelody) cell.append(chords, melody, lyrics);
               else cell.append(chords, lyrics);
               container.appendChild(cell);
             };
@@ -1431,7 +1742,7 @@
         elements.score.appendChild(fragment);
         scheduleScoreLayout();
       };
-      window.dxBandGetPrintSnapshot = () => ({language: state.language, song: state.song, display: state.display, chordMode});
+      window.dxBandGetPrintSnapshot = () => ({language: state.language, song: state.song, display: state.display, chordMode, instrument});
       window.dxBandPdfReady = () => {
         if (!isPdfPage || !state.song?.rows?.length || !state.renderRows.length) return false;
         refreshScoreLayout();
@@ -1447,6 +1758,7 @@
         url.hash = '';
         url.searchParams.set('pdf', '1');
         url.searchParams.set('offline', '1');
+        url.searchParams.set('instrument', instrument);
         if (!window.open(url.toString(), '_blank')) toast(tr('浏览器阻止了导出页面，请允许弹出窗口', 'The browser blocked the export page; allow pop-up windows'));
       };
       const renderGuide = () => {
@@ -1527,6 +1839,8 @@
         const snapshot = window.opener?.dxBandGetPrintSnapshot?.();
         if (snapshot?.song?.rows?.length) {
           chordMode = normalizedChordMode(snapshot.chordMode);
+          if (snapshot.instrument) instrument = validInstrument(snapshot.instrument);
+          updateInstrumentControl();
           applySnapshot(snapshot);
           Promise.all([
             document.fonts.ready,
@@ -1628,6 +1942,29 @@
           switchChordMode(event.currentTarget.value);
         }
       });
+      document.querySelectorAll('[data-instrument]').forEach((button) => {
+        button.addEventListener('click', () => {
+          switchInstrument(button.dataset.instrument);
+          const labels = {
+            keys: tr('键盘/吉他', 'Keys/Guitar'),
+            drums: tr('鼓谱', 'Drums'),
+            bass: tr('贝斯简谱', 'Bass'),
+          };
+          toast(`${tr('已切换：', 'Instrument: ')}${labels[instrument] || instrument}`);
+        });
+      });
+      elements.moreToolsBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setMoreMenuOpen(elements.moreMenu.hidden);
+      });
+      document.addEventListener('click', (event) => {
+        if (!elements.moreMenu.hidden && !event.target.closest('.more-tools')) {
+          setMoreMenuOpen(false);
+        }
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !elements.moreMenu.hidden) setMoreMenuOpen(false);
+      });
       let lastViewportWidth = window.innerWidth;
       window.addEventListener('resize', () => {
         const widthChanged = window.innerWidth !== lastViewportWidth;
@@ -1635,7 +1972,7 @@
         if (state.song && (widthChanged || responsiveBarsPerRow() !== state.barsPerRow)) renderSong();
         else requestAnimationFrame(measureRows);
       });
-      updateChordModeControl(); updateFullscreenControl(); applyFontScale(); if (!isPdfPage) requestAnimationFrame(animate);
+      updateInstrumentControl(); updateChordModeControl(); updateFullscreenControl(); applyFontScale(); if (!isPdfPage) requestAnimationFrame(animate);
     })();
   </script>
 </body>

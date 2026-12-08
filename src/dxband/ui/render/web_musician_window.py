@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -30,6 +31,7 @@ class WebMusicianWindow(OutputWindow):
         self.browser.urlChanged.connect(self._url_changed)
         self._pdf_exporting = False
         self._pdf_path: str | None = None
+        self._pdf_instrument: str = "keys"
         self._pdf_browser: QWebEngineView | None = None
         self._pdf_ready_attempts = 0
         self._pdf_print_started = False
@@ -94,15 +96,37 @@ class WebMusicianWindow(OutputWindow):
             return
         self._pdf_exporting = True
         self.browser.page().runJavaScript(
-            "document.getElementById('songTitle')?.textContent || '乐手谱'",
+            "JSON.stringify({"
+            "title: document.getElementById('pdfSongTitle')?.textContent "
+            "|| document.getElementById('songTitle')?.textContent || '乐手谱', "
+            "instrument: window.dxBandGetInstrument?.() || 'keys'})",
             self._save_pdf,
         )
 
-    def _save_pdf(self, title: object) -> None:
+    def _save_pdf(self, payload: object) -> None:
         if not self._pdf_exporting:
             return
+        title: object = payload
+        instrument = "keys"
+        if isinstance(payload, str):
+            try:
+                parsed = json.loads(payload)
+                if isinstance(parsed, dict):
+                    title = parsed.get("title", "乐手谱")
+                    raw_inst = parsed.get("instrument", "keys")
+                    if raw_inst in {"keys", "drums", "bass"}:
+                        instrument = str(raw_inst)
+            except json.JSONDecodeError:
+                pass
+        self._pdf_instrument = instrument
+        instrument_labels = {
+            "keys": "键盘吉他谱",
+            "drums": "鼓谱",
+            "bass": "贝斯谱",
+        }
+        suffix = instrument_labels.get(instrument, "键盘吉他谱")
         safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", str(title or "乐手谱")).strip(" .")[:80]
-        suggested = str(Path.home() / f"{safe_title or '乐手谱'}.pdf")
+        suggested = str(Path.home() / f"{safe_title or '乐手谱'}-{suffix}.pdf")
         path, _ = QFileDialog.getSaveFileName(self, "导出乐手谱 PDF", suggested, "PDF 文件 (*.pdf)")
         if not path:
             self._finish_pdf_export()
@@ -120,6 +144,7 @@ class WebMusicianWindow(OutputWindow):
         print_url.setFragment("")
         query = QUrlQuery(print_url)
         query.addQueryItem("pdf", "1")
+        query.addQueryItem("instrument", self._pdf_instrument)
         print_url.setQuery(query)
         self._pdf_browser.show()
         self._pdf_browser.setUrl(print_url)
@@ -159,7 +184,7 @@ class WebMusicianWindow(OutputWindow):
         layout = QPageLayout(
             QPageSize(QPageSize.PageSizeId.A4),
             QPageLayout.Orientation.Portrait,
-            QMarginsF(10, 10, 10, 10),
+            QMarginsF(8, 8, 8, 8),
             QPageLayout.Unit.Millimeter,
         )
         self._pdf_browser.page().printToPdf(self._pdf_path, layout)

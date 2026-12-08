@@ -10,7 +10,9 @@ from pydantic import BaseModel, ValidationError
 
 from dxband.constants import CORE_PACKAGE_FILES, TRACK_FILENAMES
 from dxband.creation.stem_validator import StemValidationError, StemValidator
+from dxband.models.bass import BassScoreDocument
 from dxband.models.chord import ChordTimeline
+from dxband.models.drum import DrumScoreDocument
 from dxband.models.lyric import LyricsDocument
 from dxband.models.melody import MelodyDocument
 from dxband.models.song import SongConfig
@@ -36,6 +38,8 @@ class SongPackage:
     warnings: tuple[str, ...] = ()
     chords: ChordTimeline | None = None
     melody: MelodyDocument | None = None
+    drums: DrumScoreDocument | None = None
+    bass: BassScoreDocument | None = None
 
 
 class SongPackageValidator:
@@ -152,6 +156,26 @@ class SongPackageValidator:
             except (OSError, ValidationError, ValueError) as exc:
                 melody = None
                 warnings.append(f"melody.json 无效，乐手屏将不显示简谱：{exc}")
+        drums = None
+        drums_path = root / "drums.json"
+        if drums_path.is_file() and not drums_path.is_symlink():
+            try:
+                drums = DrumScoreDocument.model_validate_json(drums_path.read_bytes(), strict=True)
+                if any(hit.at_ms > config.duration_ms for hit in drums.hits):
+                    raise ValueError("鼓谱事件超出歌曲时长")
+            except (OSError, ValidationError, ValueError) as exc:
+                drums = None
+                warnings.append(f"drums.json 无效，乐手屏将不显示鼓谱：{exc}")
+        bass = None
+        bass_path = root / "bass.json"
+        if bass_path.is_file() and not bass_path.is_symlink():
+            try:
+                bass = BassScoreDocument.model_validate_json(bass_path.read_bytes(), strict=True)
+                if any(note.end_ms > config.duration_ms for note in bass.notes):
+                    raise ValueError("贝斯谱事件超出歌曲时长")
+            except (OSError, ValidationError, ValueError) as exc:
+                bass = None
+                warnings.append(f"bass.json 无效，乐手屏将不显示贝斯谱：{exc}")
         return SongPackage(
             root=root,
             config=config,
@@ -159,6 +183,8 @@ class SongPackageValidator:
             warnings=tuple(warnings),
             chords=chords,
             melody=melody,
+            drums=drums,
+            bass=bass,
         )
 
     @staticmethod

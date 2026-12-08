@@ -22,7 +22,9 @@ from PySide6.QtWidgets import (
 
 from dxband.audio.transport import AudioTransport
 from dxband.creation.package_validator import SongPackage
+from dxband.models.bass import BassScoreDocument
 from dxband.models.chord import ChordTimeline
+from dxband.models.drum import DrumScoreDocument
 from dxband.models.lyric import LyricsDocument
 from dxband.models.melody import MelodyDocument
 from dxband.ui.dialogs.chord_edit_dialog import ChordEditDialog
@@ -40,6 +42,8 @@ class SongEditResult:
     lyrics: LyricReviewResult
     chords: ChordTimeline | None
     melody: MelodyDocument | None = None
+    drums: DrumScoreDocument | None = None
+    bass: BassScoreDocument | None = None
 
 
 class SongEditDialog(QDialog):
@@ -58,6 +62,8 @@ class SongEditDialog(QDialog):
         self.package = package
         self.player = player
         self._reanalyzed_melody: MelodyDocument | None = None
+        self._reanalyzed_drums: DrumScoreDocument | None = None
+        self._reanalyzed_bass: BassScoreDocument | None = None
         self.setObjectName("songEditDialog")
         self.setWindowTitle(f"修改歌曲 · {package.config.title}")
         self.setModal(False)
@@ -194,7 +200,12 @@ class SongEditDialog(QDialog):
         self.full_reanalysis_requested.emit()
 
     def apply_full_reanalysis(
-        self, score: object, lyrics: LyricsDocument, melody: MelodyDocument,
+        self,
+        score: object,
+        lyrics: LyricsDocument,
+        melody: MelodyDocument,
+        drums: DrumScoreDocument | None = None,
+        bass: BassScoreDocument | None = None,
     ) -> None:
         from dxband.analysis.sheetsage2_package import SheetSage2Analysis
 
@@ -207,6 +218,8 @@ class SongEditDialog(QDialog):
         )
         self.chord_editor.apply_reanalysis(score.chords)
         self._reanalyzed_melody = melody
+        self._reanalyzed_drums = drums
+        self._reanalyzed_bass = bass
         self.apply_lyric_timing_analysis(lyrics)
 
     def show_full_reanalysis_error(self, message: str) -> None:
@@ -326,6 +339,8 @@ class SongEditDialog(QDialog):
         self.saved.emit(SongEditResult(
             lyrics=lyrics, chords=changed_chords,
             melody=self._reanalyzed_melody,
+            drums=self._reanalyzed_drums,
+            bass=self._reanalyzed_bass,
         ))
 
     def closeEvent(self, event: QCloseEvent) -> None:

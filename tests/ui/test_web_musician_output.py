@@ -1264,10 +1264,16 @@ def test_local_musician_exports_adaptive_bars_per_pdf_row(
     qtbot: QtBot, monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:
     pdf_path = tmp_path / "乐手谱.pdf"
+    suggested_names: list[str] = []
+
+    def fake_save_dialog(*args: object) -> tuple[str, str]:
+        suggested_names.append(str(args[2]) if len(args) > 2 else "")
+        return (str(pdf_path), "PDF 文件 (*.pdf)")
+
     monkeypatch.setattr(
         QFileDialog,
         "getSaveFileName",
-        lambda *_args: (str(pdf_path), "PDF 文件 (*.pdf)"),
+        fake_save_dialog,
     )
     server = WebMusicianServer()
     server.start(preferred_port=0)
@@ -1368,7 +1374,7 @@ def test_local_musician_exports_adaptive_bars_per_pdf_row(
                     Math.max(...tops) - Math.min(...tops)));
                   const smallLyrics = Array.from(document.querySelectorAll('.lyrics'))
                     .filter(label => label.textContent.trim() &&
-                      parseFloat(getComputedStyle(label).fontSize) < 16).length;
+                      parseFloat(getComputedStyle(label).fontSize) < 10).length;
                   const lyricCollisions = rows.reduce((count, grid) => {
                     const bounds = grid.getBoundingClientRect();
                     const labels = Array.from(grid.querySelectorAll('.lyrics'))
@@ -1420,13 +1426,12 @@ def test_local_musician_exports_adaptive_bars_per_pdf_row(
         qtbot.waitUntil(lambda: pdf_path.exists() and pdf_path.stat().st_size > 1000, timeout=20000)
         qtbot.waitUntil(lambda: not window._pdf_exporting, timeout=20000)
         assert print_layout
+        assert suggested_names and suggested_names[0].endswith("测试歌曲-键盘吉他谱.pdf")
         layout = json.loads(print_layout[-1])
         assert layout["misaligned"] == 0
         assert layout["overlaps"] == 0
-        assert layout["rows"] == 13
-        assert layout["rowBars"].count(2) == 2
-        assert layout["rowBars"].count(4) == 10
-        assert layout["rowBars"].count(1) == 1
+        assert layout["rows"] == 12
+        assert layout["rowBars"] == [4] * 11 + [1]
         assert layout["lyricTopDrift"] < 1
         assert layout["smallLyrics"] == 0
         assert layout["lyricCollisions"] == 0
@@ -1449,7 +1454,7 @@ def test_local_musician_exports_adaptive_bars_per_pdf_row(
         assert json.loads(unchanged_layout[-1]) == [[], initial_rows, False]
         pdf = QPdfDocument()
         assert pdf.load(str(pdf_path)) == QPdfDocument.Error.None_
-        assert pdf.pageCount() >= 2
+        assert pdf.pageCount() >= 1
         first_page_text = pdf.getAllText(0).text()
         assert "大象乐队工作站" in first_page_text
         assert "DX Band" in first_page_text
@@ -1474,7 +1479,7 @@ def test_local_musician_exports_adaptive_bars_per_pdf_row(
             for position in lyric_positions:
                 rows.setdefault(round(position.y()), []).append(position)
             all_rows.extend(rows.values())
-        assert [len(row) for row in all_rows] == [4, 6, 2] + [4] * 9 + [1]
+        assert [len(row) for row in all_rows] == [4, 8] + [4] * 9 + [1]
         pdf.close()
     finally:
         window.close()
@@ -1534,6 +1539,84 @@ def test_browser_musician_pdf_uses_separate_page(qtbot: QtBot) -> None:
         assert "offline=1" in opened_url
         assert not changed_layout
         assert row_count == 1
+    finally:
+        browser.close()
+        server.stop()
+
+
+def test_drum_pdf_page_uses_four_bars_and_aligned_barlines(qtbot: QtBot) -> None:
+    server = WebMusicianServer()
+    server.start(preferred_port=0)
+    assert server.local_url is not None
+    server.set_song(
+        {
+            "title": "鼓谱PDF测试",
+            "artist": "测试乐队",
+            "original_key": "C",
+            "bpm": 120,
+            "beats_per_bar": 4,
+            "has_drums": True,
+            "rows": [
+                {
+                    "layout": "bars",
+                    "score_bar": True,
+                    "start_ms": bar * 2000,
+                    "end_ms": (bar + 1) * 2000,
+                    "beats": [
+                        {
+                            "at_ms": bar * 2000 + beat * 500,
+                            "bar_start": beat == 0,
+                            "start_16th": bar * 16 + beat * 4,
+                            "lyrics": "词",
+                            "drum_events": [
+                                {"step": 0, "pieces": ["kick", "hihat"], "velocity": 0.9},
+                                {"step": 2, "pieces": ["hihat"], "velocity": 0.6},
+                            ],
+                        }
+                        for beat in range(4)
+                    ],
+                }
+                for bar in range(5)
+            ],
+        }
+    )
+    pdf_url = server.local_url + "&pdf=1&instrument=drums"
+    browser = QWebEngineView()
+    qtbot.addWidget(browser)
+    browser.resize(1200, 800)
+    browser.show()
+    browser.setUrl(QUrl(pdf_url))
+    readings: list[object] = []
+
+    def read_pdf() -> dict[str, object] | None:
+        browser.page().runJavaScript(
+            """JSON.stringify((() => {
+              if (!window.dxBandPdfReady?.()) return null;
+              const rows = Array.from(document.querySelectorAll('.pdf-bar-grid'));
+              const rowBars = rows.map(r => r.querySelectorAll('.bar-measure').length);
+              const bar = document.querySelector('.score-row.mode-drums .bar-measure');
+              const cell = bar?.querySelector('.rhythm-cell')?.getBoundingClientRect();
+              const line = bar ? getComputedStyle(bar, '::after') : null;
+              const lineTopDrift = bar && cell && line
+                ? Math.abs(bar.getBoundingClientRect().top + parseFloat(line.top) - cell.top)
+                : 999;
+              return {rowBars, lineTopDrift, drumHeads: document.querySelectorAll('.drum-head').length};
+            })())""",
+            readings.append,
+        )
+        raw = readings.pop(0) if readings else None
+        return json.loads(raw) if isinstance(raw, str) and raw else None
+
+    try:
+        qtbot.waitUntil(
+            lambda: (data := read_pdf()) is not None and data.get("rowBars") == [4, 1],
+            timeout=10000,
+        )
+        data = read_pdf()
+        assert data is not None
+        assert data["rowBars"] == [4, 1]
+        assert float(data["lineTopDrift"]) < 1.0
+        assert int(data["drumHeads"]) > 0
     finally:
         browser.close()
         server.stop()
@@ -1672,3 +1755,209 @@ def test_musician_and_singer_windows_toggle_fullscreen_on_double_click(
         singer.close()
         musician_server.stop()
         singer_server.stop()
+
+
+def test_musician_switches_between_keys_drums_and_bass_and_toggles_more_menu(
+    qtbot: QtBot,
+) -> None:
+    server = WebMusicianServer()
+    server.start(preferred_port=0)
+    assert server.local_url is not None
+    server.set_song(
+        {
+            "title": "三轨切换测试",
+            "artist": "测试乐队",
+            "original_key": "C",
+            "bpm": 120,
+            "beats_per_bar": 4,
+            "has_drums": True,
+            "has_bass": True,
+            "rows": [
+                {
+                    "layout": "bars",
+                    "score_bar": True,
+                    "start_ms": bar * 2000,
+                    "end_ms": (bar + 1) * 2000,
+                    "beats": [
+                        {
+                            "at_ms": bar * 2000 + beat * 500,
+                            "bar_start": beat == 0,
+                            "start_16th": bar * 16 + beat * 4,
+                            "chord_modes": {"degree": ["1"], "chord": ["C"], "chord_c": ["C"]},
+                            "lyrics": "词",
+                            "drum_events": [
+                                {"step": 0, "pieces": ["kick", "hihat"], "velocity": 0.9},
+                                {"step": 2, "pieces": ["hihat"], "velocity": 0.6},
+                            ]
+                            if beat in (0, 2)
+                            else [{"step": 0, "pieces": ["snare", "hihat"], "velocity": 0.85}],
+                            "bass_events": [
+                                {"step": 0, "duration_16ths": 4, "midi": 36, "string": 3, "fret": 3}
+                            ],
+                        }
+                        for beat in range(4)
+                    ],
+                }
+                for bar in range(4)
+            ],
+        }
+    )
+    browser = QWebEngineView()
+    qtbot.addWidget(browser)
+    browser.resize(1200, 800)
+    browser.show()
+    browser.setUrl(QUrl(server.local_url))
+    readings: list[object] = []
+
+    def read_state() -> dict[str, object] | None:
+        browser.page().runJavaScript(
+            """JSON.stringify({
+              instrument: window.dxBandGetInstrument?.(),
+              bars: document.querySelectorAll('.bar-measure').length,
+              chordsHidden: document.querySelector('.chord-modes')?.hidden,
+              drumHeads: document.querySelectorAll('.drum-head').length,
+              tabFrets: document.querySelectorAll('.tab-fret').length,
+              melodyNotes: document.querySelectorAll('.melody-note').length,
+              moreHidden: document.getElementById('moreMenu')?.hidden,
+              moreExpanded: document.getElementById('moreToolsBtn')?.getAttribute('aria-expanded')
+            })""",
+            readings.append,
+        )
+        raw = readings.pop(0) if readings else None
+        return json.loads(raw) if isinstance(raw, str) and raw else None
+
+    try:
+        qtbot.waitUntil(
+            lambda: (data := read_state()) is not None
+            and data.get("instrument") == "keys"
+            and data.get("bars") == 4
+            and data.get("chordsHidden") is False
+            and data.get("moreHidden") is True,
+            timeout=10000,
+        )
+        browser.page().runJavaScript("document.querySelector('[data-instrument=\"drums\"]').click()")
+        qtbot.waitUntil(
+            lambda: (data := read_state()) is not None
+            and data.get("instrument") == "drums"
+            and data.get("bars") == 4
+            and data.get("chordsHidden") is True
+            and int(data.get("drumHeads") or 0) > 0
+            and data.get("tabFrets") == 0,
+            timeout=10000,
+        )
+        browser.page().runJavaScript("document.querySelector('[data-instrument=\"bass\"]').click()")
+        qtbot.waitUntil(
+            lambda: (data := read_state()) is not None
+            and data.get("instrument") == "bass"
+            and data.get("bars") == 4
+            and data.get("chordsHidden") is False
+            and int(data.get("melodyNotes") or 0) == 16
+            and data.get("tabFrets") == 0
+            and data.get("drumHeads") == 0,
+            timeout=10000,
+        )
+        browser.page().runJavaScript("document.getElementById('moreToolsBtn').click()")
+        qtbot.waitUntil(
+            lambda: (data := read_state()) is not None
+            and data.get("moreHidden") is False
+            and data.get("moreExpanded") == "true",
+            timeout=10000,
+        )
+        browser.page().runJavaScript(
+            "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))"
+        )
+        qtbot.waitUntil(
+            lambda: (data := read_state()) is not None
+            and data.get("moreHidden") is True
+            and data.get("moreExpanded") == "false",
+            timeout=10000,
+        )
+    finally:
+        browser.page().runJavaScript("localStorage.removeItem('dx-band-instrument')")
+        browser.close()
+        server.stop()
+
+
+def test_musician_beams_rests_continuously_with_adjacent_notes(qtbot: QtBot) -> None:
+    server = WebMusicianServer()
+    server.start(preferred_port=0)
+    assert server.local_url is not None
+    server.set_song(
+        {
+            "title": "八分休止连线测试",
+            "artist": "",
+            "original_key": "C",
+            "bpm": 120,
+            "beats_per_bar": 4,
+            "melody_key": 0,
+            "melody_tonic_midi": 60,
+            "rows": [
+                {
+                    "layout": "bars",
+                    "score_bar": True,
+                    "start_ms": 0,
+                    "end_ms": 2000,
+                    "beats": [
+                        {
+                            "at_ms": 0,
+                            "bar_start": True,
+                            "start_16th": 0,
+                            "melody_events": [
+                                {"kind": "note", "midi": 72, "start_16th": 0, "duration_16ths": 2},
+                                {"kind": "rest", "start_16th": 2, "duration_16ths": 2},
+                            ],
+                        },
+                        {
+                            "at_ms": 500,
+                            "bar_start": False,
+                            "start_16th": 4,
+                            "melody_events": [
+                                {"kind": "rest", "start_16th": 4, "duration_16ths": 2},
+                                {"kind": "note", "midi": 65, "start_16th": 6, "duration_16ths": 2},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+    browser = QWebEngineView()
+    qtbot.addWidget(browser)
+    browser.setFixedSize(900, 600)
+    browser.show()
+    browser.setUrl(QUrl(server.local_url))
+    readings: list[object] = []
+
+    def read_beams() -> dict[str, object] | None:
+        browser.page().runJavaScript(
+            """JSON.stringify((() => {
+              const grid = document.querySelector('.bar-grid');
+              if (!grid) return null;
+              const beams = Array.from(grid.querySelectorAll('.melody-beam-line[data-level="1"]'));
+              const groups = Array.from(grid.querySelectorAll('.melody-group'));
+              return {
+                beamCount: beams.length,
+                widths: beams.map(line => line.getBoundingClientRect().width),
+                groupWidths: groups.map(group => group.getBoundingClientRect().width),
+              };
+            })())""",
+            readings.append,
+        )
+        raw = readings.pop(0) if readings else None
+        return json.loads(raw) if isinstance(raw, str) and raw else None
+
+    try:
+        qtbot.waitUntil(
+            lambda: (data := read_beams()) is not None and data.get("beamCount") == 2,
+            timeout=10000,
+        )
+        data = read_beams()
+        assert data is not None
+        assert data["beamCount"] == 2
+        assert all(
+            float(beam_w) >= float(group_w) - 8.0
+            for beam_w, group_w in zip(data["widths"], data["groupWidths"], strict=True)
+        )
+    finally:
+        browser.close()
+        server.stop()

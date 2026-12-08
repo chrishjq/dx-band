@@ -12,7 +12,7 @@ from dxband.analysis.sheetsage2_package import SheetSage2Analysis
 from dxband.constants import TRACK_FILENAMES, TrackKind
 from dxband.creation.cancellation import CancellationToken
 from dxband.creation.package_validator import SongPackageValidator
-from dxband.creation.song_analysis import assemble_song_analysis
+from dxband.creation.song_analysis import analyze_rhythm_stems, assemble_song_analysis
 from dxband.creation.state_machine import CreationStateMachine
 from dxband.creation.workspace import CreationWorkspace, JobLog
 from dxband.models.creation_job import CreationJob, CreationJobState
@@ -91,6 +91,21 @@ class PackageBuilder:
         atomic_write_json(package_ready / "lyrics.json", aligned_lyrics)
         atomic_write_json(package_ready / "chords.json", score.chords)
         atomic_write_json(package_ready / "melody.json", aligned_melody)
+        try:
+            drums_doc, bass_doc = analyze_rhythm_stems(
+                package_ready / TRACK_FILENAMES[TrackKind.DRUMS],
+                package_ready / TRACK_FILENAMES[TrackKind.BASS],
+                job.duration_ms,
+                config.musical,
+                aligned_melody,
+                score.chords,
+            )
+            if drums_doc is not None:
+                atomic_write_json(package_ready / "drums.json", drums_doc)
+            if bass_doc is not None:
+                atomic_write_json(package_ready / "bass.json", bass_doc)
+        except Exception as exc:
+            self._emit(job, on_event, "log", f"鼓/贝斯谱分析跳过：{exc}")
         if score.rhythm_comparison is not None and job.original_source_sha256 is not None:
             atomic_write_json(
                 package_ready / "rhythm_comparison.json",

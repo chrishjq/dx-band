@@ -865,6 +865,288 @@ def _apply_melody_bars(
     return preceding + score_rows + remainder
 
 
+def _collect_bar_beats(rows: list[dict[str, Any]]) -> tuple[
+    list[dict[str, Any]],
+    list[int],
+    list[int],
+    dict[int, int],
+    int,
+]:
+    beats: list[dict[str, Any]] = []
+    fallback_end_ms = 0
+    for row in rows:
+        if row.get("layout") == "bars":
+            beats.extend(row["beats"])
+            fallback_end_ms = max(fallback_end_ms, int(row.get("end_ms", 0)))
+    beat_times = [int(beat["at_ms"]) for beat in beats]
+    step_to_beat_idx = {
+        int(beat["start_16th"]): index
+        for index, beat in enumerate(beats)
+        if beat.get("start_16th") is not None
+    }
+    sorted_steps = sorted(step_to_beat_idx)
+    return beats, beat_times, sorted_steps, step_to_beat_idx, fallback_end_ms
+
+
+def _locate_beat_slot(
+    beat_times: list[int],
+    sorted_steps: list[int],
+    step_to_beat_idx: dict[int, int],
+    at_ms: int,
+    start_16th: int | None,
+    fallback_end_ms: int,
+) -> tuple[int, int] | None:
+    if start_16th is not None and sorted_steps:
+        pos = bisect_right(sorted_steps, start_16th) - 1
+        if 0 <= pos < len(sorted_steps):
+            base_step = sorted_steps[pos]
+            step_in_beat = start_16th - base_step
+            if 0 <= step_in_beat <= 3:
+                return step_to_beat_idx[base_step], step_in_beat
+    if not beat_times:
+        return None
+    beat_idx = bisect_right(beat_times, at_ms) - 1
+    if beat_idx < 0:
+        if beat_times[0] - at_ms <= 60:
+            beat_idx = 0
+        else:
+            return None
+    if beat_idx >= len(beat_times):
+        return None
+    beat_start = beat_times[beat_idx]
+    beat_end = beat_times[beat_idx + 1] if beat_idx + 1 < len(beat_times) else fallback_end_ms
+    if at_ms >= max(beat_end, beat_start + 1) and beat_idx == len(beat_times) - 1:
+        return None
+    beat_dur = max(1, beat_end - beat_start)
+    step_in_beat = max(0, min(3, round(4 * (at_ms - beat_start) / beat_dur)))
+    return beat_idx, step_in_beat
+
+
+def _add_drums_to_rows(package: SongPackage, rows: list[dict[str, Any]]) -> None:
+    document = package.drums
+    if document is None:
+        return
+    beats, beat_times, sorted_steps, step_to_beat_idx, fallback_end_ms = _collect_bar_beats(rows)
+    if not beats:
+        return
+    by_beat_step: list[dict[int, dict[str, Any]]] = [{} for _ in beats]
+    for hit in document.hits:
+        located = _locate_beat_slot(
+            beat_times,
+            sorted_steps,
+            step_to_beat_idx,
+            hit.at_ms,
+            hit.start_16th,
+            max(fallback_end_ms, package.config.duration_ms),
+        )
+        if located is None:
+            continue
+        beat_idx, step_in_beat = located
+        bucket = by_beat_step[beat_idx]
+        existing = bucket.get(step_in_beat)
+        if existing is None:
+            bucket[step_in_beat] = {
+                "step": step_in_beat,
+                "pieces": list(hit.pieces),
+                "velocity": hit.velocity,
+            }
+        else:
+            merged = list(existing["pieces"])
+            for piece in hit.pieces:
+                if piece not in merged:
+                    merged.append(piece)
+            existing["pieces"] = merged
+            existing["velocity"] = max(float(existing["velocity"]), hit.velocity)
+    for beat, bucket in zip(beats, by_beat_step, strict=True):
+        if bucket:
+            beat["drum_events"] = [bucket[step] for step in sorted(bucket)]
+
+
+_BASS_NOTE_PC: dict[str, int] = {
+    "C": 0,
+    "B#": 0,
+    "C#": 1,
+    "Db": 1,
+    "D": 2,
+    "D#": 3,
+    "Eb": 3,
+    "E": 4,
+    "Fb": 4,
+    "F": 5,
+    "E#": 5,
+    "F#": 6,
+    "Gb": 6,
+    "G": 7,
+    "G#": 8,
+    "Ab": 8,
+    "A": 9,
+    "A#": 10,
+    "Bb": 10,
+    "B": 11,
+    "Cb": 11,
+}
+
+
+def _bass_tonic_midi(package: SongPackage) -> int | None:
+    if package.bass is None:
+        return None
+    if package.melody is not None:
+        offset = degree_reference_offset(package.config.musical.original_key) or 0
+        pc = (package.melody.tonic_midi + offset) % 12
+    else:
+        ref = chord_reference_key(package.config.musical.original_key).rstrip("m")
+        pc = _BASS_NOTE_PC.get(ref, 0)
+    candidates = (pc + 24, pc + 36, pc + 48)
+    notes = package.bass.notes
+    if not notes:
+        return pc + 36
+    return min(
+        candidates,
+        key=lambda tonic: sum(abs((note.midi - tonic) // 12) for note in notes),
+    )
+
+
+def _add_bass_to_rows(package: SongPackage, rows: list[dict[str, Any]]) -> None:
+    document = package.bass
+    if document is None:
+        return
+    beats, beat_times, sorted_steps, step_to_beat_idx, fallback_end_ms = _collect_bar_beats(rows)
+    if not beats:
+        return
+    by_beat: list[list[dict[str, Any]]] = [[] for _ in beats]
+    jianpu_by_beat: list[list[dict[str, Any]]] = [[] for _ in beats]
+    bass_tonic = _bass_tonic_midi(package)
+    bass_key = bass_tonic % 12 if bass_tonic is not None else 0
+
+    for note_idx, note in enumerate(document.notes):
+        located = _locate_beat_slot(
+            beat_times,
+            sorted_steps,
+            step_to_beat_idx,
+            note.start_ms,
+            note.start_16th,
+            max(fallback_end_ms, package.config.duration_ms),
+        )
+        if located is None:
+            continue
+        beat_idx, step_in_beat = located
+        by_beat[beat_idx].append(
+            {
+                "step": step_in_beat,
+                "duration_16ths": note.duration_16ths or 1,
+                "midi": note.midi,
+                "string": note.string,
+                "fret": note.fret,
+            }
+        )
+        if (
+            beats[beat_idx].get("start_16th") is not None
+            and note.start_16th is not None
+            and note.duration_16ths is not None
+        ):
+            note_start = note.start_16th
+            note_end = note_start + note.duration_16ths
+            segments: list[tuple[int, int, int]] = []
+            for b_idx in range(beat_idx, len(beats)):
+                raw_start = beats[b_idx].get("start_16th")
+                if raw_start is None:
+                    break
+                b_start = int(raw_start)
+                if b_start >= note_end:
+                    break
+                b_next = (
+                    int(beats[b_idx + 1]["start_16th"])
+                    if b_idx + 1 < len(beats)
+                    and beats[b_idx + 1].get("start_16th") is not None
+                    else b_start + 4
+                )
+                seg_start = max(note_start, b_start)
+                seg_end = min(note_end, b_next)
+                if seg_end <= seg_start:
+                    continue
+                if seg_start == b_start and seg_end == b_next and seg_start > note_start:
+                    beats[b_idx]["bass_hold"] = True
+                else:
+                    segments.append((b_idx, seg_start, seg_end - seg_start))
+            multi = len(segments) > 1
+            for seg_pos, (b_idx, seg_start, seg_dur) in enumerate(segments):
+                item: dict[str, Any] = {
+                    "kind": "note",
+                    "midi": note.midi,
+                    "at_ms": note.start_ms,
+                    "start_16th": seg_start,
+                    "duration_16ths": seg_dur,
+                    "melody_key": bass_key,
+                    "melody_tonic_midi": bass_tonic,
+                }
+                if multi:
+                    item["tie_id"] = note_idx + 1_000_000
+                    item["tie_in"] = seg_pos > 0
+                    item["tie_out"] = seg_pos + 1 < len(segments)
+                jianpu_by_beat[b_idx].append(item)
+        else:
+            b_start = int(beats[beat_idx].get("start_16th") or beat_idx * 4)
+            jianpu_by_beat[beat_idx].append(
+                {
+                    "kind": "note",
+                    "midi": note.midi,
+                    "at_ms": note.start_ms,
+                    "start_16th": b_start + step_in_beat,
+                    "duration_16ths": note.duration_16ths or 4,
+                    "melody_key": bass_key,
+                    "melody_tonic_midi": bass_tonic,
+                }
+            )
+
+    for b_idx, (beat, events, j_notes) in enumerate(
+        zip(beats, by_beat, jianpu_by_beat, strict=True)
+    ):
+        if events:
+            events.sort(key=lambda item: int(item["step"]))
+            beat["bass_events"] = events
+        if beat.get("bass_hold") and not j_notes:
+            continue
+        if not j_notes:
+            beat["bass_rest"] = True
+            continue
+        j_notes.sort(key=lambda item: int(item["start_16th"]))
+        raw_beat_start = beat.get("start_16th")
+        if raw_beat_start is not None:
+            b_start = int(raw_beat_start)
+            b_end = (
+                int(beats[b_idx + 1]["start_16th"])
+                if b_idx + 1 < len(beats)
+                and beats[b_idx + 1].get("start_16th") is not None
+                else b_start + 4
+            )
+            full_events: list[dict[str, Any]] = []
+            cursor = b_start
+            for item in j_notes:
+                n_start = int(item["start_16th"])
+                n_dur = int(item["duration_16ths"])
+                if n_start > cursor:
+                    full_events.append(
+                        {
+                            "kind": "rest",
+                            "start_16th": cursor,
+                            "duration_16ths": n_start - cursor,
+                        }
+                    )
+                full_events.append(item)
+                cursor = max(cursor, n_start + n_dur)
+            if cursor < b_end:
+                full_events.append(
+                    {
+                        "kind": "rest",
+                        "start_16th": cursor,
+                        "duration_16ths": b_end - cursor,
+                    }
+                )
+            beat["bass_jianpu_events"] = full_events
+        else:
+            beat["bass_jianpu_events"] = j_notes
+
+
 def build_web_musician_song(package: SongPackage, chord_mode: str) -> dict[str, object]:
     musical = package.config.musical
     beat_times_ms, downbeat_times_ms = complete_beat_grid(
@@ -982,10 +1264,13 @@ def build_web_musician_song(package: SongPackage, chord_mode: str) -> dict[str, 
 
     payload_rows = _apply_melody_bars(package, payload_rows, chord_mode)
     _add_melody_to_rows(package, payload_rows, lyric_beat_times)
+    _add_drums_to_rows(package, payload_rows)
+    _add_bass_to_rows(package, payload_rows)
     melody = package.melody
     melody_tonic_midi = (
         _numbered_tonic_midi(package, melody.tonic_midi) if melody is not None else None
     )
+    bass_tonic_midi = _bass_tonic_midi(package)
     return {
         "id": package.config.song_id,
         "title": package.config.title,
@@ -1004,6 +1289,8 @@ def build_web_musician_song(package: SongPackage, chord_mode: str) -> dict[str, 
         "melody_transpose": _c_to_original_key_transpose(musical.original_key),
         "melody_key": melody_tonic_midi % 12 if melody_tonic_midi is not None else None,
         "melody_tonic_midi": melody_tonic_midi,
+        "bass_key": bass_tonic_midi % 12 if bass_tonic_midi is not None else None,
+        "bass_tonic_midi": bass_tonic_midi,
         "melody_coverage_end_ms": melody.coverage_end_ms if melody is not None else None,
         "melody_bpm": _melody_bpm(package),
         "melody_review_pending": (
@@ -1011,5 +1298,7 @@ def build_web_musician_song(package: SongPackage, chord_mode: str) -> dict[str, 
             if melody is not None
             else False
         ),
+        "has_drums": package.drums is not None,
+        "has_bass": package.bass is not None,
         "rows": payload_rows,
     }

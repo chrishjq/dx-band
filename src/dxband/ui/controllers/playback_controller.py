@@ -8,6 +8,7 @@ import threading
 import time
 import traceback
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -16,7 +17,11 @@ from dxband.audio.pcm_cache import PcmCacheService, PcmSongData
 from dxband.audio.stem_mixer import PlaybackState, StemMixerEngine
 from dxband.constants import TrackKind
 from dxband.creation.package_validator import SongPackage
+from dxband.creation.song_analysis import analyze_rhythm_stems
 from dxband.lyrics.timeline import LyricTimeline
+from dxband.models.bass import BassScoreDocument
+from dxband.models.drum import CURRENT_DRUM_ANALYZER_VERSION, DrumScoreDocument
+from dxband.services.atomic_file_service import atomic_write_json
 from dxband.services.paths import resolve_package_path
 from dxband.services.sleep_inhibitor import sleep_inhibitor
 from dxband.services.web_musician_server import WebMusicianServer
@@ -94,6 +99,7 @@ class PlaybackController(QObject):
         self._current_background_resource_id = "none"
         self._playback_state = PlaybackState.EMPTY.value
         self._last_web_transport_push = 0.0
+        self._rhythm_analysis_inflight: set[str] = set()
         self._web_musician_server = WebMusicianServer(language=language)
         self._web_musician_server.on_local_chord_mode = lambda mode: self._messages.put(
             ("musician_chord_mode", mode)
@@ -364,6 +370,30 @@ class PlaybackController(QObject):
                     self.song_load_failed.emit(str(message))
             elif event == "musician_chord_mode" and isinstance(payload, str):
                 self.apply_musician_chord_mode(payload)
+            elif event == "rhythm_scores_ready" and isinstance(payload, tuple):
+                song_id, drums_doc, bass_doc = payload
+                self._rhythm_analysis_inflight.discard(str(song_id))
+                if self._package is not None and self._package.config.song_id == song_id:
+                    updated_drums = (
+                        drums_doc
+                        if isinstance(drums_doc, DrumScoreDocument)
+                        else self._package.drums
+                    )
+                    updated_bass = (
+                        bass_doc
+                        if isinstance(bass_doc, BassScoreDocument)
+                        else self._package.bass
+                    )
+                    if (
+                        updated_drums is not self._package.drums
+                        or updated_bass is not self._package.bass
+                    ):
+                        self._package = replace(
+                            self._package,
+                            drums=updated_drums,
+                            bass=updated_bass,
+                        )
+                        self._publish_web_song()
 
     def _finish_load(self, package: SongPackage, pcm: PcmSongData) -> None:
         self._package = package
@@ -743,6 +773,82 @@ class PlaybackController(QObject):
             if package is not None
             else None
         )
+        if package is not None and (self._needs_drum_analysis(package) or package.bass is None):
+            self._maybe_start_rhythm_score_analysis(package)
+
+    @staticmethod
+    def _needs_drum_analysis(package: SongPackage) -> bool:
+        return (
+            package.drums is None
+            or package.drums.analyzer_version < CURRENT_DRUM_ANALYZER_VERSION
+        )
+
+    def _maybe_start_rhythm_score_analysis(self, package: SongPackage) -> None:
+        song_id = package.config.song_id
+        if song_id in self._rhythm_analysis_inflight:
+            return
+        drums_path = (
+            package.root / package.config.audio.tracks[TrackKind.DRUMS].file
+            if self._needs_drum_analysis(package)
+            and TrackKind.DRUMS in package.config.audio.tracks
+            else None
+        )
+        bass_path = (
+            package.root / package.config.audio.tracks[TrackKind.BASS].file
+            if package.bass is None and TrackKind.BASS in package.config.audio.tracks
+            else None
+        )
+        has_drums_src = drums_path is not None and drums_path.is_file()
+        has_bass_src = bass_path is not None and bass_path.is_file()
+        if not has_drums_src and not has_bass_src:
+            return
+        self._rhythm_analysis_inflight.add(song_id)
+        threading.Thread(
+            target=self._analyze_rhythm_scores_in_background,
+            args=(
+                package,
+                drums_path if has_drums_src else None,
+                bass_path if has_bass_src else None,
+            ),
+            name=f"rhythm-score-{song_id}",
+            daemon=True,
+        ).start()
+
+    def _analyze_rhythm_scores_in_background(
+        self,
+        package: SongPackage,
+        drums_path: Path | None,
+        bass_path: Path | None,
+    ) -> None:
+        drums_doc: DrumScoreDocument | None = None
+        bass_doc: BassScoreDocument | None = None
+        try:
+            drums_target = package.root / "drums.json"
+            bass_target = package.root / "bass.json"
+            needs_drums = self._needs_drum_analysis(package)
+            analyze_drums = drums_path if drums_path is not None and needs_drums else None
+            analyze_bass = (
+                bass_path if bass_path is not None and not bass_target.exists() else None
+            )
+            drums_doc, bass_doc = analyze_rhythm_stems(
+                analyze_drums,
+                analyze_bass,
+                package.config.duration_ms,
+                package.config.musical,
+                package.melody,
+                package.chords,
+            )
+            if drums_doc is not None and needs_drums:
+                atomic_write_json(drums_target, drums_doc)
+            if bass_doc is not None and not bass_target.exists():
+                atomic_write_json(bass_target, bass_doc)
+        except Exception:
+            drums_doc = None
+            bass_doc = None
+        finally:
+            self._messages.put(
+                ("rhythm_scores_ready", (package.config.song_id, drums_doc, bass_doc))
+            )
 
     def _set_guide_countdown(self, remaining: int, total: int) -> None:
         self.screen_manager.set_guide_countdown(remaining, total)
