@@ -12,6 +12,10 @@ from typing import Any
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from dxband.analysis.beat_calibration import (
+    BeatGridCalibration,
+    auto_analyze_beats_from_stems,
+)
 from dxband.analysis.sheetsage2_package import (
     SheetSage2Analysis,
     read_sheetsage2_chords,
@@ -27,9 +31,15 @@ from dxband.creation.fun_asr_runner import FunAsrRunner
 from dxband.creation.lyrics_strategy import timing_language
 from dxband.creation.package_validator import SongPackage
 from dxband.creation.sheetsage2_runner import SheetSage2Runner
-from dxband.creation.song_analysis import SongAnalysis, assemble_song_analysis
+from dxband.creation.song_analysis import (
+    SongAnalysis,
+    analyze_rhythm_stems,
+    assemble_song_analysis,
+)
 from dxband.models.chord import ChordTimeline
 from dxband.models.lyric import LyricsDocument
+from dxband.models.melody import MelodyDocument
+from dxband.models.song import MusicalConfig
 from dxband.services.ffmpeg_tools import resolve_ffmpeg
 from dxband.services.library_service import (
     DuplicateSongIdError,
@@ -136,6 +146,10 @@ class LibraryController(QObject):
                 "lyric_timing_failed",
                 "full_analyzed",
                 "full_analysis_failed",
+                "beat_auto_analyzed",
+                "beat_auto_analysis_failed",
+                "rhythm_reanalyzed",
+                "rhythm_analysis_failed",
             }
             current_generation = self._edit_generation if editing_event else self._load_generation
             if generation != current_generation:
@@ -194,6 +208,23 @@ class LibraryController(QObject):
                 if self._edit_dialog is not None:
                     self._edit_dialog.show_full_reanalysis_error(message)
                 self.page.show_error(f"重新分析全部失败：{message}")
+            elif event == "beat_auto_analyzed" and isinstance(value, BeatGridCalibration):
+                if self._edit_dialog is not None:
+                    self._edit_dialog.apply_beat_auto_analysis(value)
+            elif event == "beat_auto_analysis_failed":
+                message = public_message(str(value), "请检查音轨后重试")
+                if self._edit_dialog is not None:
+                    self._edit_dialog.show_beat_auto_analysis_error(message)
+                self.page.show_error(f"智能拍点分析失败：{message}")
+            elif event == "rhythm_reanalyzed" and isinstance(value, tuple):
+                drums, bass = value
+                if self._edit_dialog is not None:
+                    self._edit_dialog.apply_rhythm_reanalysis(drums, bass)
+            elif event == "rhythm_analysis_failed":
+                message = public_message(str(value), "请检查鼓/贝斯音轨后重试")
+                if self._edit_dialog is not None:
+                    self._edit_dialog.show_rhythm_reanalysis_error(message)
+                self.page.show_error(f"鼓/贝斯谱刷新失败：{message}")
             elif event == "imported" and isinstance(value, SongImportResult):
                 self.refresh()
                 if value.warning:
@@ -403,6 +434,10 @@ class LibraryController(QObject):
         self._edit_dialog.chord_editor.reanalysis_requested.connect(self._reanalyze_chords)
         self._edit_dialog.lyric_timing_reanalysis_requested.connect(self._reanalyze_lyric_timing)
         self._edit_dialog.full_reanalysis_requested.connect(self._reanalyze_all)
+        self._edit_dialog.beat_auto_analyze_requested.connect(self._auto_analyze_edit_beats)
+        self._edit_dialog.beat_calibration_reanalysis_requested.connect(
+            self._reanalyze_edit_rhythm_stems
+        )
         self._edit_dialog.finished.connect(self._close_edit_engine)
         self._edit_dialog.show()
         self.page.status_label.setText("歌曲修改窗口已打开")
@@ -501,6 +536,106 @@ class LibraryController(QObject):
             self._messages.put(("music_analyzed", (generation, result)))
         except Exception as exc:
             self._messages.put(("music_analysis_failed", (generation, str(exc))))
+
+    def _auto_analyze_edit_beats(self, beats_per_bar: int) -> None:
+        package = self._editing_package
+        if package is None:
+            if self._edit_dialog is not None:
+                self._edit_dialog.show_beat_auto_analysis_error("当前歌曲数据无效")
+            return
+        generation = self._edit_generation
+        threading.Thread(
+            target=self._auto_analyze_beats_in_background,
+            args=(generation, package, beats_per_bar),
+            name="library-beat-auto-analyze",
+            daemon=True,
+        ).start()
+
+    def _auto_analyze_beats_in_background(
+        self,
+        generation: int,
+        package: SongPackage,
+        beats_per_bar: int,
+    ) -> None:
+        try:
+            tracks = package.config.audio.tracks
+            stem_paths = [
+                (kind.value, resolve_package_path(package.root, tracks[kind].file))
+                for kind in (TrackKind.DRUMS, TrackKind.BASS, TrackKind.PIANO, TrackKind.GUITAR)
+                if kind in tracks
+            ]
+            chord_changes = (
+                tuple(seg.start_ms for seg in package.chords.segments)
+                if package.chords is not None
+                else ()
+            )
+            calibration = auto_analyze_beats_from_stems(
+                stem_paths,
+                package.config.duration_ms,
+                beats_per_bar=beats_per_bar,
+                chord_change_ms=chord_changes,
+            )
+            self._messages.put(("beat_auto_analyzed", (generation, calibration)))
+        except Exception as exc:
+            self._messages.put(("beat_auto_analysis_failed", (generation, str(exc))))
+
+    def _reanalyze_edit_rhythm_stems(self, payload: object) -> None:
+        package = self._editing_package
+        if package is None or not isinstance(payload, tuple) or len(payload) != 2:
+            if self._edit_dialog is not None:
+                self._edit_dialog.show_rhythm_reanalysis_error("校准参数无效")
+            return
+        calibration, melody = payload
+        if not isinstance(calibration, BeatGridCalibration):
+            if self._edit_dialog is not None:
+                self._edit_dialog.show_rhythm_reanalysis_error("校准参数无效")
+            return
+        melody_doc = melody if isinstance(melody, MelodyDocument) else None
+        generation = self._edit_generation
+        threading.Thread(
+            target=self._reanalyze_rhythm_in_background,
+            args=(generation, package, calibration, melody_doc),
+            name="library-rhythm-reanalysis",
+            daemon=True,
+        ).start()
+
+    def _reanalyze_rhythm_in_background(
+        self,
+        generation: int,
+        package: SongPackage,
+        calibration: BeatGridCalibration,
+        melody: MelodyDocument | None,
+    ) -> None:
+        try:
+            tracks = package.config.audio.tracks
+            drums_path = (
+                resolve_package_path(package.root, tracks[TrackKind.DRUMS].file)
+                if TrackKind.DRUMS in tracks
+                else None
+            )
+            bass_path = (
+                resolve_package_path(package.root, tracks[TrackKind.BASS].file)
+                if TrackKind.BASS in tracks
+                else None
+            )
+            musical = MusicalConfig(
+                original_key=package.config.musical.original_key,
+                bpm=calibration.bpm,
+                beat_times_ms=list(calibration.beat_times_ms),
+                downbeat_times_ms=list(calibration.downbeat_times_ms),
+                beats_per_bar=calibration.beats_per_bar,
+            )
+            drums, bass = analyze_rhythm_stems(
+                drums_path,
+                bass_path,
+                package.config.duration_ms,
+                musical,
+                melody,
+                package.chords,
+            )
+            self._messages.put(("rhythm_reanalyzed", (generation, (drums, bass))))
+        except Exception as exc:
+            self._messages.put(("rhythm_analysis_failed", (generation, str(exc))))
 
     def _save_edited_song(self, value: object) -> None:
         package = self._editing_package

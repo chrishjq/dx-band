@@ -20,6 +20,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dxband.analysis.beat_calibration import (
+    BeatGridCalibration,
+    rebar_melody_document,
+)
 from dxband.audio.transport import AudioTransport
 from dxband.creation.package_validator import SongPackage
 from dxband.models.bass import BassScoreDocument
@@ -35,6 +39,7 @@ from dxband.ui.dialogs.lyric_review_dialog import (
 from dxband.ui.page_layout import set_button_icon
 from dxband.ui.public_messages import public_message
 from dxband.ui.widgets.analysis_progress import analysis_progress
+from dxband.ui.widgets.beat_calibration_widget import BeatCalibrationWidget
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +55,8 @@ class SongEditDialog(QDialog):
     saved = Signal(object)
     lyric_timing_reanalysis_requested = Signal()
     full_reanalysis_requested = Signal()
+    beat_calibration_reanalysis_requested = Signal(object)
+    beat_auto_analyze_requested = Signal(int)
 
     def __init__(
         self,
@@ -150,8 +157,22 @@ class SongEditDialog(QDialog):
         self.preview_panel.setParent(self)
         root.addWidget(self.preview_panel)
 
+        self.beat_calibrator = BeatCalibrationWidget(
+            bpm=musical.bpm,
+            beat_times_ms=musical.beat_times_ms,
+            downbeat_times_ms=musical.downbeat_times_ms,
+            beats_per_bar=musical.beats_per_bar,
+            duration_ms=package.config.duration_ms,
+            chord_change_ms=(
+                tuple(seg.start_ms for seg in package.chords.segments)
+                if package.chords is not None
+                else ()
+            ),
+            parent=self.tabs,
+        )
         self.tabs.addTab(self.lyric_editor, "歌词")
         self.tabs.addTab(self.chord_editor, "和弦")
+        self.tabs.addTab(self.beat_calibrator, "拍点校准")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.lyric_editor.preview_position_changed.connect(self._preview_position_changed)
         self.lyric_editor.play_button.clicked.connect(
@@ -182,9 +203,13 @@ class SongEditDialog(QDialog):
         self._music_running = False
         self._chord_running = False
         self._lyrics_running = False
+        self._beat_running = False
+        self._pending_save_after_rhythm = False
         self.chord_editor.status_changed.connect(self.show_status)
         self.lyric_editor.analysis_running_changed.connect(self._set_music_running)
         self.chord_editor.analysis_running_changed.connect(self._set_chord_running)
+        self.beat_calibrator.preview_metronome_changed.connect(self._sync_preview_metronome)
+        self.beat_calibrator.auto_analyze_requested.connect(self._request_beat_auto_analysis)
 
     def show_status(self, message: str) -> None:
         self.status_label.setText(public_message(message, "歌曲处理失败，请重试"))
@@ -215,6 +240,12 @@ class SongEditDialog(QDialog):
         self.lyric_editor.apply_music_analysis(
             score.original_key, score.bpm, tuple(score.beat_times_ms),
             tuple(score.downbeat_times_ms), score.beats_per_bar,
+        )
+        self.beat_calibrator.reset_baseline(
+            bpm=score.bpm,
+            beat_times_ms=score.beat_times_ms,
+            downbeat_times_ms=score.downbeat_times_ms,
+            beats_per_bar=score.beats_per_bar,
         )
         self.chord_editor.apply_reanalysis(score.chords)
         self._reanalyzed_melody = melody
@@ -254,13 +285,22 @@ class SongEditDialog(QDialog):
     def _sync_chord_context(self) -> None:
         title = self.lyric_editor.title_edit.text().strip() or self.package.config.title
         document = self.lyric_editor.document.model_copy(update={"title": title})
+        if self.beat_calibrator.has_unapplied_changes:
+            cal = self.beat_calibrator.calibration
+            beat_times_ms = cal.beat_times_ms
+            downbeat_times_ms = cal.downbeat_times_ms
+            beats_per_bar: int | None = cal.beats_per_bar
+        else:
+            beat_times_ms = self.lyric_editor._beat_times_ms
+            downbeat_times_ms = self.lyric_editor._downbeat_times_ms
+            beats_per_bar = self.lyric_editor._beats_per_bar
         self.chord_editor.update_context(
             document,
             title,
             self.lyric_editor.original_key_edit.text().strip(),
-            beat_times_ms=self.lyric_editor._beat_times_ms,
-            downbeat_times_ms=self.lyric_editor._downbeat_times_ms,
-            beats_per_bar=self.lyric_editor._beats_per_bar,
+            beat_times_ms=beat_times_ms,
+            downbeat_times_ms=downbeat_times_ms,
+            beats_per_bar=beats_per_bar,
         )
 
     def _apply_beat_lyrics(self, document: LyricsDocument) -> None:
@@ -292,8 +332,97 @@ class SongEditDialog(QDialog):
         self._chord_running = running
         self._update_save_state()
 
+    def _sync_preview_metronome(
+        self, enabled: bool, calibration: BeatGridCalibration
+    ) -> None:
+        set_guide = getattr(self.player, "set_guide_beats", None)
+        if not callable(set_guide):
+            return
+        set_guide(
+            enabled,
+            mode="full" if enabled else "off",
+            bpm=calibration.bpm,
+            beats_per_bar=calibration.beats_per_bar,
+            count_in_bars=2,
+            first_beat_ms=calibration.beat_times_ms[0] if calibration.beat_times_ms else None,
+            beat_times_ms=calibration.beat_times_ms,
+            downbeat_times_ms=calibration.downbeat_times_ms,
+        )
+
+    def _request_beat_auto_analysis(self, beats_per_bar: int) -> None:
+        if self._music_running or self._chord_running or self._lyrics_running or self._beat_running:
+            return
+        self._beat_running = True
+        self.beat_calibrator.set_busy(True)
+        self._update_save_state()
+        self.show_status("正在从鼓/贝斯/钢琴分轨智能分析拍点……")
+        self.beat_auto_analyze_requested.emit(beats_per_bar)
+
+    def apply_beat_auto_analysis(self, calibration: BeatGridCalibration) -> None:
+        self._beat_running = False
+        self.beat_calibrator.apply_auto_analysis_result(calibration)
+        self._update_save_state()
+        self.show_status("已完成智能拍点分析，可试听拍子机核对后直接点击「保存修改」")
+
+    def show_beat_auto_analysis_error(self, message: str) -> None:
+        self._beat_running = False
+        self.beat_calibrator.show_auto_analysis_error(message)
+        self._update_save_state()
+        self.show_status(f"智能拍点分析失败：{message}")
+
+    def _apply_calibration_to_editors(self, calibration: BeatGridCalibration) -> None:
+        original_key = (
+            self.lyric_editor.original_key_edit.text().strip()
+            or self.package.config.musical.original_key
+        )
+        self.lyric_editor.apply_music_analysis(
+            original_key,
+            calibration.bpm,
+            calibration.beat_times_ms,
+            calibration.downbeat_times_ms,
+            calibration.beats_per_bar,
+        )
+        self._sync_chord_context()
+        base_melody = (
+            self._reanalyzed_melody
+            if self._reanalyzed_melody is not None
+            else self.package.melody
+        )
+        self._reanalyzed_melody = rebar_melody_document(
+            base_melody, calibration, self.package.config.duration_ms
+        )
+        self.beat_calibrator.mark_applied()
+
+    def apply_rhythm_reanalysis(
+        self,
+        drums: DrumScoreDocument | None,
+        bass: BassScoreDocument | None,
+    ) -> None:
+        self._beat_running = False
+        self.beat_calibrator.set_busy(False)
+        self._reanalyzed_drums = drums
+        self._reanalyzed_bass = bass
+        self._update_save_state()
+        if self._pending_save_after_rhythm:
+            self._pending_save_after_rhythm = False
+            self._save()
+            return
+        self.show_status("简谱/鼓谱/贝斯谱已刷新；请点击「保存修改」写入歌曲包")
+
+    def show_rhythm_reanalysis_error(self, message: str) -> None:
+        self._pending_save_after_rhythm = False
+        self._beat_running = False
+        self.beat_calibrator.set_busy(False)
+        self._update_save_state()
+        self.show_status(f"鼓/贝斯谱刷新失败：{message}")
+
     def _update_save_state(self) -> None:
-        running = self._music_running or self._chord_running or self._lyrics_running
+        running = (
+            self._music_running
+            or self._chord_running
+            or self._lyrics_running
+            or self._beat_running
+        )
         self.save_button.setEnabled(not running)
         self.reanalyze_button.setEnabled(not running)
         self.reanalyze_button.setText("分析中…" if running else "重新分析全部")
@@ -302,6 +431,7 @@ class SongEditDialog(QDialog):
     def _save(self) -> None:
         if not self.save_button.isEnabled():
             return
+        self.player.pause()
         focused = self.focusWidget()
         if isinstance(focused, QLineEdit) and focused.objectName() in {
             "chordInlineEditor", "lyricBeatEditor"
@@ -310,6 +440,13 @@ class SongEditDialog(QDialog):
         if not self.chord_editor.commit_pending_lyric_inputs():
             self.tabs.setCurrentIndex(1)
             return
+        pending_calibration = (
+            self.beat_calibrator.calibration
+            if self.beat_calibrator.has_unapplied_changes
+            else None
+        )
+        if pending_calibration is not None:
+            self._apply_calibration_to_editors(pending_calibration)
         try:
             lyrics = self.lyric_editor.review_result()
         except ValueError as exc:
@@ -336,6 +473,16 @@ class SongEditDialog(QDialog):
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     return
+        if pending_calibration is not None:
+            self._pending_save_after_rhythm = True
+            self._beat_running = True
+            self.beat_calibrator.set_busy(True)
+            self._update_save_state()
+            self.show_status("正在按新拍点刷新鼓谱和贝斯谱并保存……")
+            self.beat_calibration_reanalysis_requested.emit(
+                (pending_calibration, self._reanalyzed_melody)
+            )
+            return
         self.saved.emit(SongEditResult(
             lyrics=lyrics, chords=changed_chords,
             melody=self._reanalyzed_melody,
@@ -344,5 +491,7 @@ class SongEditDialog(QDialog):
         ))
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.beat_calibrator.preview_metronome_button.isChecked():
+            self.beat_calibrator.preview_metronome_button.setChecked(False)
         self.player.pause()
         super().closeEvent(event)

@@ -43,8 +43,8 @@ def test_song_edit_workspace_has_two_tabs_and_shared_loading_style(
     dialog = SongEditDialog(package, player, "degree")  # type: ignore[arg-type]
     qtbot.addWidget(dialog)
 
-    assert dialog.tabs.count() == 2
-    assert [dialog.tabs.tabText(index) for index in range(2)] == ["歌词", "和弦"]
+    assert dialog.tabs.count() == 3
+    assert [dialog.tabs.tabText(index) for index in range(3)] == ["歌词", "和弦", "拍点校准"]
     assert dialog.tabs.isTabEnabled(1)
     assert dialog.width() >= 1280
     assert dialog.height() >= 700
