@@ -443,3 +443,16 @@ def test_playback_audience_font_selector_uses_same_resources(qtbot: QtBot) -> No
 
     page.audience_font_combo.setCurrentIndex(0)
     assert changes == ["default"]
+
+
+def test_hiding_creation_resources_enables_bottom_spacer(qtbot: QtBot) -> None:
+    page = SettingsPage()
+    qtbot.addWidget(page)
+
+    page.set_creation_resources_visible(False)
+    assert not page.resources_section.isVisibleTo(page)
+    assert page._audio_bottom_spacer.isVisibleTo(page)
+
+    page.set_creation_resources_visible(True)
+    assert page.resources_section.isVisibleTo(page)
+    assert not page._audio_bottom_spacer.isVisibleTo(page)

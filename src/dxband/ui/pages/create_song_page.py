@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from dxband.creation.input_validator import SUPPORTED_SOURCE_AUDIO_EXTENSIONS
 from dxband.services.lrclib_client import LrclibTrack, save_synced_lyrics_lrc
+from dxband.ui.creation_progress import CreationProgressTracker, format_elapsed_duration
 from dxband.ui.dialogs.lyrics_search_dialog import LyricsSearchDialog
 from dxband.ui.public_messages import creation_error_message, public_message
 
@@ -63,11 +65,16 @@ class CreateSongPage(QWidget):
         self,
         lyrics_search_fn: Callable[[str], list[LrclibTrack]] | None = None,
         lrc_cache_dir: Path | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         super().__init__()
         self._running = False
         self._lyrics_search_fn = lyrics_search_fn
         self._lrc_cache_dir = lrc_cache_dir
+        self._progress_tracker = CreationProgressTracker(clock=clock or time.monotonic)
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(500)
+        self._progress_timer.timeout.connect(self._tick_progress)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(34, 28, 34, 26)
         layout.setSpacing(13)
@@ -135,13 +142,24 @@ class CreateSongPage(QWidget):
 
         process_box = QGroupBox("处理进度", self)
         process_layout = QVBoxLayout(process_box)
+        process_header = QHBoxLayout()
+        process_header.setContentsMargins(0, 0, 0, 0)
+        process_header.setSpacing(12)
         self.stage_label = QLabel("阶段：等待输入", process_box)
         self.stage_label.setObjectName("stateChip")
         self.stage_label.setWordWrap(True)
+        self.progress_meta_label = QLabel("0%", process_box)
+        self.progress_meta_label.setObjectName("timeDisplay")
+        self.progress_meta_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        process_header.addWidget(self.stage_label, 1)
+        process_header.addWidget(self.progress_meta_label)
         self.progress = QProgressBar(self)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        process_layout.addWidget(self.stage_label)
+        self.progress.setTextVisible(False)
+        process_layout.addLayout(process_header)
         process_layout.addWidget(self.progress)
         layout.addWidget(process_box)
         layout.addStretch(1)
@@ -193,9 +211,14 @@ class CreateSongPage(QWidget):
         self.start_button.setEnabled(not running)
         self.cancel_button.setEnabled(running)
         self.search_lyrics_button.setEnabled(not running)
-        self.progress.setRange(0, 0 if running else 100)
-        if not running and self.progress.value() < 100:
-            self.progress.setValue(0)
+        self.progress.setRange(0, 100)
+        if running:
+            self._progress_tracker.start()
+            self._progress_timer.start()
+        else:
+            self._progress_timer.stop()
+            self._progress_tracker.stop()
+        self._sync_progress_display()
 
     def _open_lyrics_search(self) -> None:
         query_parts = [self.title_edit.text().strip(), self.artist_edit.text().strip()]
@@ -203,6 +226,7 @@ class CreateSongPage(QWidget):
         dialog = LyricsSearchDialog(
             initial_query=initial_query,
             search_fn=self._lyrics_search_fn,
+            source_audio_path=self.source_input.path(),
             parent=self,
         )
         if initial_query:
@@ -247,7 +271,8 @@ class CreateSongPage(QWidget):
     def set_stage(self, message: str) -> None:
         self.stage_label.setText(f"阶段：{public_message(message, '正在处理歌曲')}")
         if self._running:
-            self.progress.setRange(0, 0)
+            self._progress_tracker.enter_stage(message)
+            self._sync_progress_display()
 
     def consume_progress_message(self, message: str) -> None:
         """从后台输出中提取百分比，不在界面显示原始日志。"""
@@ -255,15 +280,41 @@ class CreateSongPage(QWidget):
         if not matches:
             return
         percentage = int(matches[-1].group("percent"))
-        self.progress.setRange(0, 100)
-        self.progress.setValue(max(0, min(100, percentage)))
+        self.set_progress(percentage / 100.0)
 
     def set_progress(self, value: float) -> None:
+        if self._running:
+            self._progress_tracker.update_stage_progress(value)
+            self._sync_progress_display()
+            return
+        percent = max(0, min(100, round(value * 100)))
         self.progress.setRange(0, 100)
-        self.progress.setValue(max(0, min(100, round(value * 100))))
+        self.progress.setValue(percent)
+        self.progress_meta_label.setText(f"{percent}%")
+
+    def _tick_progress(self) -> None:
+        self._progress_tracker.tick()
+        self._sync_progress_display()
+
+    def _sync_progress_display(self) -> None:
+        percent = self._progress_tracker.percent
+        self.progress.setRange(0, 100)
+        self.progress.setValue(percent)
+        if self._progress_tracker.has_elapsed:
+            elapsed_text = format_elapsed_duration(self._progress_tracker.elapsed_seconds)
+            self.progress_meta_label.setText(f"{percent}% · 已耗时 {elapsed_text}")
+        else:
+            self.progress_meta_label.setText(f"{percent}%")
 
     def reset_for_next_song(self) -> None:
         """清空上一首歌曲的任务内容，并保留用户选择。"""
+        completed_elapsed = (
+            self._progress_tracker.elapsed_seconds
+            if self._progress_tracker.has_elapsed
+            else None
+        )
+        self._progress_timer.stop()
+        self._progress_tracker.reset()
         self.source_input.edit.clear()
         self.lrc_input.edit.clear()
         self.lyrics_text_input.clear()
@@ -272,6 +323,11 @@ class CreateSongPage(QWidget):
         self.language_combo.setCurrentIndex(self.language_combo.findData("auto"))
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.progress_meta_label.setText(
+            f"已完成 · 总耗时 {format_elapsed_duration(completed_elapsed)}"
+            if completed_elapsed is not None
+            else "0%"
+        )
         self.set_stage("歌曲创建完成，可以创建下一首")
         self.source_input.edit.setFocus(Qt.FocusReason.OtherFocusReason)
 

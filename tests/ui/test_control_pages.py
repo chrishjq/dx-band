@@ -673,3 +673,67 @@ def test_create_song_page_disables_lyrics_search_while_running(qtbot: QtBot) -> 
     assert not page.search_lyrics_button.isEnabled()
     page.set_running(False)
     assert page.search_lyrics_button.isEnabled()
+
+
+def test_create_song_page_shows_overall_percentage_and_elapsed_duration(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    now = [500.0]
+    page = CreateSongPage(clock=lambda: now[0])
+    qtbot.addWidget(page)
+    controller = CreationController(page, library_root=tmp_path)
+    controller._timer.stop()
+
+    assert page.progress.minimum() == 0
+    assert page.progress.maximum() == 100
+    assert page.progress_meta_label.text() == "0%"
+
+    page.set_running(True)
+    assert page.progress.minimum() == 0
+    assert page.progress.maximum() == 100
+    assert page.progress.value() == 0
+    assert page.progress_meta_label.text() == "0% · 已耗时 00:00"
+
+    now[0] += 12.0
+    controller._messages.put(("stage", "正在分离音轨"))
+    controller._messages.put(("log", "50%|█████     | 10/20 [00:10<00:10, 1.00it/s]"))
+    controller._drain_messages()
+    assert page.progress.minimum() == 0
+    assert page.progress.maximum() == 100
+    assert page.progress.value() == 20
+    assert page.progress_meta_label.text() == "20% · 已耗时 00:12"
+
+    now[0] += 40.0
+    controller._messages.put(("stage", "正在生成整曲简谱"))
+    controller._drain_messages()
+    assert page.progress.minimum() == 0
+    assert page.progress.maximum() == 100
+    assert page.progress.value() == 39
+    assert page.progress_meta_label.text() == "39% · 已耗时 00:52"
+
+    now[0] += 32.0
+    page._tick_progress()
+    assert page.progress.value() > 39
+    assert page.progress.value() < 61
+    assert page.progress_meta_label.text() == f"{page.progress.value()}% · 已耗时 01:24"
+
+    # Cancellation freezes elapsed duration and overall percentage.
+    controller._messages.put(("cancelled", None))
+    controller._drain_messages()
+    frozen_value = page.progress.value()
+    now[0] += 60.0
+    assert not page._progress_timer.isActive()
+    assert page.progress.value() == frozen_value
+    assert page.progress_meta_label.text() == f"{frozen_value}% · 已耗时 01:24"
+
+    # A completed package finishes at total elapsed duration and resets the bar.
+    page.set_running(True)
+    now[0] += 75.0
+    controller._messages.put(("stage", "歌曲包已提交到 /tmp/song"))
+    controller._messages.put(("package_completed", tmp_path / "song"))
+    controller._drain_messages()
+    assert not page._progress_timer.isActive()
+    assert page.progress.minimum() == 0
+    assert page.progress.maximum() == 100
+    assert page.progress.value() == 0
+    assert page.progress_meta_label.text() == "已完成 · 总耗时 01:15"

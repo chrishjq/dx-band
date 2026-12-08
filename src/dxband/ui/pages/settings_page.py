@@ -261,6 +261,12 @@ class SettingsPage(QWidget):
         model_list_layout.addWidget(self.ffmpeg_row)
         resources_section_layout.addWidget(self.model_list, 1)
         audio_layout.addWidget(self.resources_section, 1)
+        self._audio_bottom_spacer = QWidget(audio_panel)
+        self._audio_bottom_spacer.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
+        self._audio_bottom_spacer.setVisible(False)
+        audio_layout.addWidget(self._audio_bottom_spacer, 1)
         workspace.addWidget(audio_panel)
 
         display_panel = QFrame(self)
@@ -561,6 +567,7 @@ class SettingsPage(QWidget):
     def set_creation_resources_visible(self, visible: bool) -> None:
         """Hide the creation-resources block when the installer already seeded them."""
         self.resources_section.setVisible(visible)
+        self._audio_bottom_spacer.setVisible(not visible)
 
     def set_ffmpeg_status(
         self,
