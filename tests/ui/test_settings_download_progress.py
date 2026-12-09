@@ -7,7 +7,7 @@ from dxband.creation.model_download import ModelRoleStatus
 from dxband.ui.pages.settings_page import SettingsPage
 
 
-def test_settings_page_shows_download_progress_and_row_percent(qtbot: QtBot) -> None:
+def test_settings_page_shows_download_progress_without_model_rows(qtbot: QtBot) -> None:
     page = SettingsPage()
     qtbot.addWidget(page)
     page.set_model_statuses(
@@ -33,8 +33,6 @@ def test_settings_page_shows_download_progress_and_row_percent(qtbot: QtBot) -> 
     page.update_busy_download_progress(0.42)
     assert page.download_progress.maximum() == 100
     assert page.download_progress.value() == 42
-    assert page._model_rows["lyric_recognition"].status_label.text() == "42%"
-    # Status text keeps the stage only; the progress bar owns the percentage.
     page.show_status("正在下载歌词识别模型", trusted=True)
     assert not page.status_label.isHidden()
     assert page.status_label.text() == "正在下载歌词识别模型"
@@ -54,5 +52,4 @@ def test_settings_page_shows_download_progress_and_row_percent(qtbot: QtBot) -> 
         has_missing=False,
     )
     assert page.download_progress.isHidden()
-    assert page._model_rows["lyric_recognition"].status_label.text() == "已就绪"
-    assert page.download_missing_button.text() == "资源已就绪"
+    assert not page.resources_section.isVisibleTo(page)

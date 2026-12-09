@@ -431,9 +431,9 @@
     .pdf-export .stage { overflow: visible; }
     .pdf-export .follow-button { display: none; }
     .pdf-export .scroll-rail, .pdf-export .beat-lights { display: none; }
-    .pdf-export .score-row { padding: 2px 1px 1px; min-height: 0; }
-    .pdf-export .score-row.has-melody, .pdf-export .score-row.has-rhythm { padding-top: 4px; }
-    .pdf-export .score-row.has-meter { padding-top: 18px; }
+    .pdf-export .score-row { padding: 5px 1px 4px; min-height: 0; }
+    .pdf-export .score-row.has-melody, .pdf-export .score-row.has-rhythm { padding-top: 8px; }
+    .pdf-export .score-row.has-meter { padding-top: 22px; }
     .pdf-export .meter-label { top: -15px; padding: 1px 3px; font-size: 9px; color: #4d5561; background: #f3f4f6; border-color: #9ca3af; }
     .pdf-export .beat-cell {
       padding: 0 1px; grid-template-rows: 18px 17px;
@@ -794,9 +794,12 @@
         });
       };
       const fitMelodyGroups = (scope = elements.score) => {
+        // Keep a shared melody font size across durations. Dense sixteenth runs
+        // only tighten gaps / compress horizontally so glyphs stay the same height.
         scope.querySelectorAll('.beat-cell .melody-group').forEach((group) => {
           group.style.removeProperty('font-size');
           group.style.removeProperty('transform');
+          group.style.removeProperty('gap');
           const notes = Array.from(group.querySelectorAll('.melody-note'));
           if (!notes.length) return;
           const cellElement = group.closest('.beat-cell');
@@ -804,18 +807,13 @@
           const cellStyle = getComputedStyle(cellElement);
           const left = cell.left + parseFloat(cellStyle.paddingLeft) + 2;
           const right = cell.right - parseFloat(cellStyle.paddingRight) - 2;
-          let size = parseFloat(getComputedStyle(group).fontSize);
           const measuredWidth = () => {
             const first = notes[0].getBoundingClientRect();
             const last = notes[notes.length - 1].getBoundingClientRect();
             return Math.max(1, last.right - first.left);
           };
           const available = Math.max(1, right - left);
-          const initialWidth = measuredWidth();
-          if (initialWidth > available && size > 7) {
-            size = Math.max(7, size * available / initialWidth);
-            group.style.fontSize = `${size}px`;
-          }
+          if (measuredWidth() > available) group.style.gap = '0px';
           const width = measuredWidth();
           if (width > available) {
             group.style.transform = `scaleX(${Math.min(1, available / width)})`;

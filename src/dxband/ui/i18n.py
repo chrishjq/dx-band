@@ -53,14 +53,38 @@ ENGLISH: dict[str, str] = {
     "简体中文": "简体中文",
     "工作站、音频设备与演出显示 · 更改自动保存": "Workstation, audio devices, and performance displays · Changes save automatically",
     "通用与音频": "General and Audio",
+    "通用": "General",
+    "语言、歌曲库与声道模式": "Language, library, and channel mode",
+    "语言与歌曲库": "Language and library",
     "管理本地歌曲库和监听设备": "Manage the local song library and audio output",
     "歌曲库目录": "Song Library Folder",
     "选择歌曲资料库目录": "Choose a song library folder",
     "选择…": "Choose…",
     "音频输出设备": "Audio Output Device",
+    "音频路由": "Audio Routing",
+    "音频设置": "Audio Settings",
+    "主输出": "Main Output",
+    "耳返": "Cue / IEM",
+    "音箱 / PA：勾选送入主输出的轨道": "Speakers / PA: tracks sent to the main output",
+    "音箱 / PA：各轨是否输出在播放控制页调节，这里只控制拍子机": (
+        "Speakers / PA: per-track output is controlled on Playback; only the metronome here"
+    ),
+    "监听耳机：勾选送入耳返的轨道；不选设备则仅主输出": (
+        "Monitor headphones: tracks sent to cue; leave device unused for main only"
+    ),
+    "输出设备": "Output Device",
+    "输出轨道": "Output Tracks",
+    "耳返音量": "Cue Volume",
+    "耳返轨道音量": "Cue track volume",
+    "拍子机音量": "Metronome Volume",
+    "耳返拍子机音量，独立于轨道音量": "Cue metronome volume, independent of track volume",
+    "拍子机": "Metronome",
+    "刷新设备": "Refresh Devices",
+    "不使用（仅主输出）": "Unused (main only)",
     "刷新": "Refresh",
     "重新扫描音频输出设备": "Rescan audio output devices",
     "系统默认设备": "System Default Device",
+    "主输出 / 耳返路由已自动保存": "Main / cue routing saved",
     "更新系统": "Update System",
     "更新系统 · 新版本": "Update Available",
     "系统更新": "System Update",
@@ -78,16 +102,23 @@ ENGLISH: dict[str, str] = {
         "Could not open the download link; copy the cloud drive URL and open it in a browser"
     ),
     "观众屏视觉": "Audience Screen Appearance",
+    "字幕字体与背景素材": "Subtitle font and backgrounds",
     "管理背景素材并预览观众屏字幕字体": "Manage backgrounds and preview audience subtitles",
     "字体": "Subtitle Font",
+    "字幕": "Subtitles",
+    "背景": "Background",
     "背景资源": "Background Videos",
     "添加": "Add",
     "移除": "Remove",
     "画面监看": "Preview",
+    "监看": "Preview",
     "无背景视频": "None",
     "字幕字体预览": "Subtitle font preview",
     "视频按窗口尺寸拉伸铺满 · 字幕位置按歌曲随机": "Video fills the window · Subtitle position varies by song",
     "支持 MP4、MOV、M4V、WebM · 上传后自动优化为最高 1080p/15 FPS · 系统预设不可删除": "MP4, MOV, M4V, WebM · Imports optimized to 1080p/15 FPS · Built-in videos cannot be removed",
+    "MP4 / MOV / M4V / WebM · 上传后优化为最高 1080p/15 FPS": (
+        "MP4 / MOV / M4V / WebM · Imports optimized to 1080p/15 FPS"
+    ),
     "导入音频与歌词，生成可演出的六轨歌曲包": "Import audio and lyrics to create a six-stem performance package",
     "歌曲信息与素材": "Song Details and Media",
     "选择源歌曲": "Choose Audio File",
@@ -173,6 +204,10 @@ ENGLISH: dict[str, str] = {
     "按目标 BPM 调整播放速度（变速会同步改变音高）": "Adjust playback speed by target BPM (pitch changes too)",
     "自动播放下一首": "Auto-play Next Song",
     "当前歌曲自然结束后，自动加载并播放下一首": "Load and play the next song when this one ends",
+    "循环播放": "Loop Playlist",
+    "播放到列表最后一首后，从第一首重新开始": (
+        "After the last song, continue from the first"
+    ),
     "六轨混音": "Six-Stem Mixer",
     "左": "L",
     "右": "R",
@@ -489,6 +524,9 @@ ENGLISH: dict[str, str] = {
     "语言已切换": "Language changed",
     "创建歌曲模型": "Song Creation Models",
     "创建所需资源": "Creation Resources",
+    "创建歌曲所需的多媒体组件或模型尚未就绪": (
+        "Multimedia components or models needed to create songs are not ready"
+    ),
     "按用途准备本机资源，不显示具体模型名称": "Prepare local resources by role; specific model names are hidden",
     "一键下载并安装缺失的多媒体组件与模型，不显示具体模型名称": (
         "Download and install missing multimedia tools and models in one click; "
@@ -595,8 +633,10 @@ PREFIXES: tuple[tuple[str, str], ...] = (
     ("刷新音频输出设备失败：", "Could not refresh audio devices: "),
     ("保存引导拍子声设置失败：", "Could not save count-in sound: "),
     ("保存声道模式失败：", "Could not save channel mode: "),
+    ("保存音频路由失败：", "Could not save audio routing: "),
     ("保存背景视频设置失败：", "Could not save background video settings: "),
     ("保存自动播放设置失败：", "Could not save auto-play: "),
+    ("保存循环播放设置失败：", "Could not save loop playlist: "),
     ("应用观众屏字体失败：", "Could not apply audience font: "),
     ("移除失败：", "Removal failed: "),
     ("调整顺序失败：", "Could not change order: "),
@@ -724,6 +764,14 @@ def english(text: str) -> str:
         return (
             f"Downloading missing resources ({match.group(1)}/{match.group(2)}): "
             f"{english(match.group(3))}…"
+        )
+    if match := re.fullmatch(
+        r"有 (\d+) 项创建资源未就绪，可点击「下载缺失资源」安装",
+        text,
+    ):
+        return (
+            f"{match.group(1)} creation resource(s) are not ready; "
+            "click “Download Missing Resources” to install"
         )
     if match := re.fullmatch(r"正在连接下载节点：(.+)", text):
         return f"Connecting to download host: {english(match.group(1))}"

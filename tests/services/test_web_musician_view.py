@@ -409,7 +409,13 @@ def test_score_bars_regroup_chords_and_snap_early_note_to_its_bar(package_factor
     assert score_rows[0]["beats"][0]["chords"] == ["1"]
     assert score_rows[0]["beats"][1]["chords"] == ["5"]
     assert score_rows[1]["beats"][0]["melody_notes"] == [
-        {"midi": 67, "review": "candidate", "at_ms": 1980}
+        {
+            "midi": 67,
+            "review": "candidate",
+            "at_ms": 1980,
+            "start_16th": 8,
+            "duration_16ths": 1,
+        }
     ]
     assert payload["melody_bpm"] == 120
 
@@ -473,7 +479,13 @@ def test_score_bar_uses_vocal_onset_when_lyric_timestamp_leads_downbeat(
     assert "终" not in "".join(beat["lyrics"] for beat in score_rows[0]["beats"])
     assert score_rows[1]["beats"][0]["lyrics"].startswith("终")
     assert score_rows[1]["beats"][0]["melody_notes"] == [
-        {"midi": 60, "review": "candidate", "at_ms": 2110}
+        {
+            "midi": 60,
+            "review": "candidate",
+            "at_ms": 2110,
+            "start_16th": 8,
+            "duration_16ths": 1,
+        }
     ]
 
 
@@ -526,8 +538,14 @@ def test_english_score_keeps_words_in_source_order(package_factory: object) -> N
         ],
     )
     bars = [
-        MelodyBar(start_ms=start, end_ms=start + 2000, beat_times_ms=[start, start + 1000])
-        for start in (0, 2000, 4000)
+        MelodyBar(
+            start_ms=start,
+            end_ms=start + 2000,
+            beat_times_ms=[start, start + 1000],
+            start_16th=index * 8,
+            end_16th=(index + 1) * 8,
+        )
+        for index, start in enumerate((0, 2000, 4000))
     ]
     musical = package.config.musical.model_copy(
         update={

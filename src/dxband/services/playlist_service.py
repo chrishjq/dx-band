@@ -80,14 +80,29 @@ class PlaylistService:
         return clamped_target
 
     def next_entry(
-        self, current_index: int | None, available_ids: set[str]
+        self,
+        current_index: int | None,
+        available_ids: set[str],
+        *,
+        wrap: bool = False,
     ) -> tuple[int, str] | None:
         values = self.load()
         start = current_index + 1 if current_index is not None else 0
-        return next(
+        forward = next(
             (
                 (index, value)
                 for index in range(start, len(values))
+                if (value := values[index]) in available_ids
+            ),
+            None,
+        )
+        if forward is not None or not wrap:
+            return forward
+        wrap_end = len(values) if current_index is None else current_index + 1
+        return next(
+            (
+                (index, value)
+                for index in range(0, wrap_end)
                 if (value := values[index]) in available_ids
             ),
             None,

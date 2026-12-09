@@ -412,10 +412,9 @@ def test_background_resources_remain_in_settings_for_preview(qtbot: QtBot, tmp_p
     assert page.delete_background_button.isEnabled()
     assert page._preview_path == custom_path
     assert page._preview_audio_output.isMuted()
-    assert page.background_preview_stack.width() * 9 == (
-        page.background_preview_stack.height() * 16
-    )
-    assert page.background_preview_stack.width() >= 480
+    preview_width = page.background_preview_stack.width()
+    assert page.background_preview_stack.height() == round(preview_width * 9 / 16)
+    assert preview_width >= 240
     assert "qlineargradient" in page.background_preview_placeholder.styleSheet()
 
 
@@ -466,11 +465,11 @@ def test_audience_font_selector_uses_stable_resource_ids(qtbot: QtBot) -> None:
     page.set_audience_fonts(resources, "longcang")
 
     assert page.audience_font_combo.currentText() == "龙藏体"
-    assert page.audience_font_combo.parentWidget().objectName() == "settingsResourcePane"
+    assert page.audience_font_combo.parentWidget().objectName() == "settingsPanel"
     assert page.audience_font_id() == "longcang"
     assert page.audience_font_preview.text() == "字幕字体预览"
     assert page.audience_font_preview.font().family() == "Long Cang"
-    assert page.audience_font_preview.font().pointSize() == 32
+    assert page.audience_font_preview.font().pointSize() == 18
     assert page.audience_font_preview.geometry() == page.background_preview_stack.rect()
     assert page.audience_font_preview.graphicsEffect() is not None
 
@@ -510,14 +509,17 @@ def test_playback_audience_font_selector_uses_same_resources(qtbot: QtBot) -> No
     assert changes == ["default"]
 
 
-def test_hiding_creation_resources_enables_bottom_spacer(qtbot: QtBot) -> None:
+def test_hiding_creation_resources_keeps_strip_hidden_until_missing(qtbot: QtBot) -> None:
     page = SettingsPage()
     qtbot.addWidget(page)
 
     page.set_creation_resources_visible(False)
+    page.set_model_statuses((), has_missing=True)
     assert not page.resources_section.isVisibleTo(page)
-    assert page._audio_bottom_spacer.isVisibleTo(page)
 
     page.set_creation_resources_visible(True)
+    page.set_model_statuses((), has_missing=True)
     assert page.resources_section.isVisibleTo(page)
-    assert not page._audio_bottom_spacer.isVisibleTo(page)
+
+    page.set_model_statuses((), has_missing=False)
+    assert not page.resources_section.isVisibleTo(page)

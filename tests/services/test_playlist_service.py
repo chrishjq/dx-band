@@ -50,6 +50,8 @@ def test_next_song_skips_missing_and_does_not_loop(tmp_path: Path) -> None:
     assert service.next_entry(None, available) == (0, "song-a")
     assert service.next_entry(0, available) == (2, "song-b")
     assert service.next_entry(2, available) is None
+    assert service.next_entry(2, available, wrap=True) == (0, "song-a")
+    assert service.next_entry(0, {"song-a"}, wrap=True) == (0, "song-a")
     assert service.previous_entry(None, available) is None
     assert service.previous_entry(0, available) is None
     assert service.previous_entry(2, available) == (0, "song-a")

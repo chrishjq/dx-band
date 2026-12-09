@@ -75,6 +75,7 @@ from dxband.ui.services.settings_service import (
     ApplicationSettings,
     BackgroundVideoSettings,
     MetronomeMode,
+    MixerSettings,
     SettingsService,
 )
 
@@ -232,6 +233,7 @@ class MainWindow(QMainWindow):
             self.settings_page.show_status("原音频输出设备已断开，已切换为系统默认设备")
         mixer_settings = self.settings_service.load_mixer_settings()
         self.settings_page.set_channel_mode(mixer_settings.channel_mode)
+        self.settings_page.set_mixer_routing(mixer_settings)
         self.playback_page.set_channel_mode(mixer_settings.channel_mode)
         self.playback_page.set_metronome_mode(
             self.settings_service.load_metronome_mode()
@@ -272,10 +274,13 @@ class MainWindow(QMainWindow):
         self.playback_page.next_song_requested.connect(self._manual_next_song)
         self.playback_page.previous_song_requested.connect(self._manual_previous_song)
         self.playback_page.auto_play_next_changed.connect(self._set_auto_play_next)
+        self.playback_page.loop_playlist_changed.connect(self._set_loop_playlist)
         self.playback_page.set_auto_play_next(self.settings_service.load_auto_play_next())
+        self.playback_page.set_loop_playlist(self.settings_service.load_loop_playlist())
         self.settings_page.save_requested.connect(self._save_settings)
         self.settings_page.language_changed.connect(self._save_language)
         self.settings_page.channel_mode_changed.connect(self._channel_mode_changed)
+        self.settings_page.mixer_routing_changed.connect(self._mixer_routing_changed)
         self.playback_page.background_video_settings_changed.connect(
             self._background_video_settings_changed
         )
@@ -444,6 +449,12 @@ class MainWindow(QMainWindow):
         )
         if busy_key is not None:
             self.settings_page.set_resources_download_busy(True)
+        elif has_missing:
+            missing_count = len(self._missing_resource_keys())
+            self.settings_page.show_status(
+                f"有 {missing_count} 项创建资源未就绪，可点击「下载缺失资源」安装",
+                trusted=True,
+            )
 
     def _missing_resource_keys(self) -> list[str]:
         keys: list[str] = []
@@ -782,10 +793,17 @@ class MainWindow(QMainWindow):
         self._pending_playlist_entry = (index, song_id)
         self.library_controller.load_path(package.root)
 
+    def _playlist_wrap_enabled(self) -> bool:
+        return self.playback_page.loop_playlist_check.isChecked()
+
     def _update_queue_controls(self) -> None:
         current_index = self._current_queue_index()
         available_ids = set(self._available_songs)
-        next_entry = self.playlist_service.next_entry(current_index, available_ids)
+        next_entry = self.playlist_service.next_entry(
+            current_index,
+            available_ids,
+            wrap=self._playlist_wrap_enabled(),
+        )
         previous_entry = self.playlist_service.previous_entry(current_index, available_ids)
         next_id = next_entry[1] if next_entry is not None else None
         previous_id = previous_entry[1] if previous_entry is not None else None
@@ -834,6 +852,7 @@ class MainWindow(QMainWindow):
             next_entry = self.playlist_service.next_entry(
                 self._current_queue_index(),
                 set(self._available_songs),
+                wrap=self._playlist_wrap_enabled(),
             )
         except Exception as exc:
             self.playback_page.show_status(f"读取播放列表失败：{exc}")
@@ -856,6 +875,15 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.playback_page.set_auto_play_next(not enabled)
             self.playback_page.show_status(f"保存自动播放设置失败：{exc}")
+
+    def _set_loop_playlist(self, enabled: bool) -> None:
+        try:
+            self.settings_service.save_loop_playlist(enabled)
+        except Exception as exc:
+            self.playback_page.set_loop_playlist(not enabled)
+            self.playback_page.show_status(f"保存循环播放设置失败：{exc}")
+            return
+        self._update_queue_controls()
 
     def _metronome_mode_changed(self, mode: str) -> None:
         previous = self.settings_service.load_metronome_mode()
@@ -905,6 +933,7 @@ class MainWindow(QMainWindow):
     def _refresh_output_devices(self) -> None:
         previous_device = self.playback_controller.settings.audio_output_device
         preferred_name = self.settings_page.selected_output_device_name()
+        cue_preferred_name = self.settings_page.selected_cue_output_device_name()
         self.playback_controller.release_audio_output()
         try:
             # PortAudio caches the host device list at initialize time; a plain
@@ -914,19 +943,22 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.settings_page.show_status(f"刷新音频输出设备失败：{exc}")
             return
-        self._reconcile_output_device(
+        settings = self._reconcile_output_device(
             self.playback_controller.settings,
             devices,
             preferred_name=preferred_name,
+            cue_preferred_name=cue_preferred_name,
         )
         self.settings_page.set_output_devices(
             devices,
-            self.playback_controller.settings.audio_output_device,
+            settings.audio_output_device,
             preferred_name=preferred_name,
+            cue_device=settings.cue_audio_output_device,
+            cue_preferred_name=cue_preferred_name,
         )
         if (
             previous_device is not None
-            and self.playback_controller.settings.audio_output_device is None
+            and settings.audio_output_device is None
         ):
             self.settings_page.show_status("原音频输出设备已断开，已切换为系统默认设备")
         else:
@@ -938,39 +970,53 @@ class MainWindow(QMainWindow):
         devices: tuple[AudioOutputDevice, ...],
         *,
         preferred_name: str | None = None,
+        cue_preferred_name: str | None = None,
     ) -> ApplicationSettings:
-        selected = settings.audio_output_device
+        updated = settings
+        selected = updated.audio_output_device
         if preferred_name is not None:
             match = next((device for device in devices if device.name == preferred_name), None)
             if match is not None:
-                if match.index == selected:
-                    return settings
-                updated = replace(settings, audio_output_device=match.index)
-                self.settings_service.save(updated)
-                self.playback_controller.apply_settings(updated)
-                return updated
-            if selected is None:
-                return settings
-            updated = replace(settings, audio_output_device=None)
+                if match.index != selected:
+                    updated = replace(updated, audio_output_device=match.index)
+            elif selected is not None:
+                updated = replace(updated, audio_output_device=None)
+        elif selected is not None and not any(device.index == selected for device in devices):
+            updated = replace(updated, audio_output_device=None)
+
+        cue_selected = updated.cue_audio_output_device
+        if cue_preferred_name is not None:
+            cue_match = next(
+                (device for device in devices if device.name == cue_preferred_name),
+                None,
+            )
+            if cue_match is not None:
+                if cue_match.index != cue_selected:
+                    updated = replace(updated, cue_audio_output_device=cue_match.index)
+            elif cue_selected is not None:
+                updated = replace(updated, cue_audio_output_device=None)
+        elif cue_selected is not None and not any(
+            device.index == cue_selected for device in devices
+        ):
+            updated = replace(updated, cue_audio_output_device=None)
+
+        if updated is not settings:
             self.settings_service.save(updated)
             self.playback_controller.apply_settings(updated)
-            return updated
-        if selected is None or any(device.index == selected for device in devices):
-            return settings
-        updated = replace(settings, audio_output_device=None)
-        self.settings_service.save(updated)
-        self.playback_controller.apply_settings(updated)
         return updated
 
     def _save_settings(self, value: object) -> None:
         if not isinstance(value, ApplicationSettings):
             self.settings_page.show_status("设置数据无效")
             return
-        previous_output_device = self.playback_controller.settings.audio_output_device
+        previous = self.playback_controller.settings
         try:
             root = value.library_root.expanduser().resolve()
             library_root_changed = root != self.library_service.root
-            output_device_changed = value.audio_output_device != previous_output_device
+            output_device_changed = (
+                value.audio_output_device != previous.audio_output_device
+                or value.cue_audio_output_device != previous.cue_audio_output_device
+            )
             normalized = ApplicationSettings(
                 library_root=root,
                 audio_output_device=value.audio_output_device,
@@ -980,6 +1026,7 @@ class MainWindow(QMainWindow):
                 singer_offset_ms=value.singer_offset_ms,
                 musician_screen_fingerprint=value.musician_screen_fingerprint,
                 musician_offset_ms=value.musician_offset_ms,
+                cue_audio_output_device=value.cue_audio_output_device,
             )
             if library_root_changed:
                 self.creation_controller.set_library_root(root)
@@ -1005,6 +1052,16 @@ class MainWindow(QMainWindow):
                 "音频输出设备已更改",
                 "新设备已保存，将在下次加载歌曲时生效。\n当前歌曲仍使用原来的音频输出设备。",
             )
+
+    def _mixer_routing_changed(self, value: object) -> None:
+        if not isinstance(value, MixerSettings):
+            return
+        try:
+            self.playback_controller.apply_bus_routing(value)
+        except Exception as exc:
+            self.settings_page.show_status(f"保存音频路由失败：{exc}")
+            return
+        self.settings_page.show_status("主输出 / 耳返路由已自动保存")
 
     def _save_language(self, language: str) -> None:
         try:

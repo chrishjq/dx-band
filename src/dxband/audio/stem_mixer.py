@@ -48,11 +48,15 @@ class StemMixerEngine(QObject):
         parent: QObject | None = None,
         *,
         output_latency_seconds: float = 0.15,
+        cue_output_device: int | str | None = None,
     ) -> None:
         super().__init__(parent)
         self.output_device = output_device
+        self.cue_output_device = cue_output_device
         self._output_device_name: str | None = None
         self._output_device_hostapi: int | None = None
+        self._cue_output_device_name: str | None = None
+        self._cue_output_device_hostapi: int | None = None
         self.block_size_frames = block_size_frames
         self.output_latency_seconds = output_latency_seconds
         self._lock = threading.RLock()
@@ -62,9 +66,13 @@ class StemMixerEngine(QObject):
         self._retired_streams: queue.SimpleQueue[sd.OutputStream] = queue.SimpleQueue()
         self._pcm: PcmSongData | None = None
         self._stream: sd.OutputStream | None = None
+        self._cue_stream: sd.OutputStream | None = None
         self._stream_generation = 0
+        self._cue_stream_generation = 0
         self._state = PlaybackState.EMPTY
         self._position_frames = 0.0
+        # 耳返独立读指针，避免两次回调读到同一主输出提交位置而重复出声。
+        self._cue_read_frames: float | None = None
         self._playback_rate = 1.0
         self._master_gain = 0.85
         self._mute_fade_ms = 12
@@ -77,10 +85,22 @@ class StemMixerEngine(QObject):
             )
             for track in TrackKind
         }
+        self._main_tracks: frozenset[TrackKind] = frozenset(TrackKind)
+        self._cue_tracks: frozenset[TrackKind] = frozenset({TrackKind.VOCALS})
+        self._metronome_to_main = True
+        self._metronome_to_cue = True
+        self._cue_gain = 0.85
+        self._cue_metronome_gain = 0.85
         self._mix_buffer = np.zeros((block_size_frames, 2), dtype=np.float32)
+        self._cue_mix_buffer = np.zeros((block_size_frames, 2), dtype=np.float32)
         self._track_buffer = np.zeros((block_size_frames, 2), dtype=np.float32)
+        self._cue_track_buffer = np.zeros((block_size_frames, 2), dtype=np.float32)
         self._mono_buffer = np.zeros(block_size_frames, dtype=np.float32)
+        self._cue_mono_buffer = np.zeros(block_size_frames, dtype=np.float32)
         self._gain_buffer = {
+            track: np.ones((block_size_frames, 2), dtype=np.float32) for track in TrackKind
+        }
+        self._cue_gain_buffer = {
             track: np.ones((block_size_frames, 2), dtype=np.float32) for track in TrackKind
         }
         self._guide_enabled = False
@@ -122,6 +142,7 @@ class StemMixerEngine(QObject):
         with self._lock:
             self._pcm = pcm
             self._position_frames = 0.0
+            self._cue_read_frames = None
             self._state = PlaybackState.STOPPED
             self._count_in_start_frame = 0
             self._count_in_target_frame = 0
@@ -175,7 +196,9 @@ class StemMixerEngine(QObject):
         self._dispose_retired_streams()
 
         stream_to_start: sd.OutputStream | None = None
+        cue_stream_to_start: sd.OutputStream | None = None
         failed_stream: sd.OutputStream | None = None
+        failed_cue_stream: sd.OutputStream | None = None
         startup_failed = False
         with self._lock:
             if self._pcm is None:
@@ -185,6 +208,7 @@ class StemMixerEngine(QObject):
                 self._state == PlaybackState.STOPPED and self._position_frames == 0
             ):
                 self._position_frames = self._count_in_start_frame
+                self._cue_read_frames = self._position_frames
                 self._count_in_active = self._guide_enabled and bool(
                     self._count_in_beat_frames.size
                 )
@@ -196,15 +220,21 @@ class StemMixerEngine(QObject):
                 self._state = PlaybackState.PLAYING
                 if self._stream is not None and not self._stream.active:
                     stream_to_start = self._stream
+                if self._cue_stream is not None and not self._cue_stream.active:
+                    cue_stream_to_start = self._cue_stream
             except Exception as exc:
                 startup_failed = True
                 failed_stream = self._stream
+                failed_cue_stream = self._cue_stream
                 self._stream = None
+                self._cue_stream = None
                 self._state = PlaybackState.ERROR
                 self._errors.put(f"音频输出设备不可用：{exc}")
         if startup_failed:
             if failed_stream is not None:
                 self._dispose_stream(failed_stream)
+            if failed_cue_stream is not None:
+                self._dispose_stream(failed_cue_stream)
             return
 
         if stream_to_start is not None:
@@ -214,20 +244,39 @@ class StemMixerEngine(QObject):
                 stream_to_start.start()
             except Exception as exc:
                 dispose_failed_stream = False
+                cue_to_drop: sd.OutputStream | None = None
                 with self._lock:
                     if self._stream is stream_to_start:
                         self._stream = None
                         self._state = PlaybackState.ERROR
                         self._errors.put(f"音频输出设备不可用：{exc}")
                         dispose_failed_stream = True
+                    cue_to_drop = self._cue_stream
+                    self._cue_stream = None
                 if dispose_failed_stream:
                     self._dispose_stream(stream_to_start)
+                if cue_to_drop is not None:
+                    self._dispose_stream(cue_to_drop)
+                return
+        if cue_stream_to_start is not None:
+            try:
+                cue_stream_to_start.start()
+            except Exception as exc:
+                dispose_failed_cue = False
+                with self._lock:
+                    if self._cue_stream is cue_stream_to_start:
+                        self._cue_stream = None
+                        dispose_failed_cue = True
+                    self._errors.put(f"耳返输出设备不可用：{exc}")
+                if dispose_failed_cue:
+                    self._dispose_stream(cue_stream_to_start)
 
     def pause(self) -> None:
         with self._lock:
             if self._state != PlaybackState.PLAYING:
                 return
             self._position_frames = self._audible_frames_locked()
+            self._cue_read_frames = self._position_frames
             self._count_in_active = (
                 self._count_in_session and self._position_frames < self._count_in_target_frame
             )
@@ -240,6 +289,7 @@ class StemMixerEngine(QObject):
             if self._pcm is None:
                 return
             self._position_frames = 0
+            self._cue_read_frames = None
             with self._clock_lock:
                 self._clock.reset(0)
             self._state = PlaybackState.STOPPED
@@ -252,6 +302,7 @@ class StemMixerEngine(QObject):
                 return
             target_frames = round(position_ms * self._pcm.sample_rate_hz / 1000)
             self._position_frames = max(0, min(self._pcm.canonical_frames, target_frames))
+            self._cue_read_frames = self._position_frames
             self._count_in_active = False
             self._count_in_session = False
             with self._clock_lock:
@@ -264,6 +315,37 @@ class StemMixerEngine(QObject):
     def set_master_volume(self, value: float) -> None:
         with self._lock:
             self._master_gain = max(0.0, min(1.0, value))
+
+    def set_cue_volume(self, value: float) -> None:
+        with self._lock:
+            self._cue_gain = max(0.0, min(1.0, value))
+
+    def set_cue_metronome_volume(self, value: float) -> None:
+        with self._lock:
+            self._cue_metronome_gain = max(0.0, min(1.0, value))
+
+    def set_bus_routing(
+        self,
+        *,
+        main_tracks: frozenset[TrackKind] | set[TrackKind],
+        cue_tracks: frozenset[TrackKind] | set[TrackKind],
+        metronome_to_main: bool,
+        metronome_to_cue: bool,
+        cue_volume: float | None = None,
+        cue_metronome_volume: float | None = None,
+    ) -> None:
+        with self._lock:
+            # 主输出始终送全轨与拍子机；静音/音量/拍子机由播放页控制。
+            self._main_tracks = frozenset(TrackKind)
+            del main_tracks
+            self._cue_tracks = frozenset(cue_tracks)
+            self._metronome_to_main = True
+            del metronome_to_main
+            self._metronome_to_cue = metronome_to_cue
+            if cue_volume is not None:
+                self._cue_gain = max(0.0, min(1.0, cue_volume))
+            if cue_metronome_volume is not None:
+                self._cue_metronome_gain = max(0.0, min(1.0, cue_metronome_volume))
 
     def set_metronome_gain_db(
         self,
@@ -556,11 +638,16 @@ class StemMixerEngine(QObject):
 
     def close_stream(self) -> None:
         stream: sd.OutputStream | None
+        cue_stream: sd.OutputStream | None
         with self._lock:
             stream = self._stream
+            cue_stream = self._cue_stream
             self._stream = None
+            self._cue_stream = None
         if stream is not None:
             self._dispose_stream(stream)
+        if cue_stream is not None:
+            self._dispose_stream(cue_stream)
 
     def release_for_device_rescan(self) -> None:
         """Pause playback and close streams so PortAudio can re-enumerate devices."""
@@ -573,49 +660,101 @@ class StemMixerEngine(QObject):
         self.close_stream()
         self._dispose_retired_streams()
 
+    def _uses_shared_output(self) -> bool:
+        """耳返未单独指定，或与主输出同一设备时合并为单流（按并集混音）。"""
+        return self.cue_output_device is None or self.cue_output_device == self.output_device
+
     def _ensure_stream(self) -> None:
-        if self._stream is not None or self._pcm is None:
+        if self._pcm is None:
             return
-        device, channels = self._resolve_output_device()
-        self._stream_generation += 1
-        generation = self._stream_generation
-        self._stream = sd.OutputStream(
+        if self._stream is None:
+            device, channels = self._resolve_output_device(
+                self.output_device,
+                cached_name=self._output_device_name,
+                cached_hostapi=self._output_device_hostapi,
+                role="主输出",
+            )
+            if isinstance(device, int):
+                raw = sd.query_devices(device)
+                self._output_device_name = str(raw["name"])
+                self._output_device_hostapi = int(raw["hostapi"])
+                self.output_device = device
+            self._stream_generation += 1
+            generation = self._stream_generation
+            self._stream = sd.OutputStream(
+                samplerate=self._pcm.sample_rate_hz,
+                channels=channels,
+                dtype="float32",
+                blocksize=self.block_size_frames,
+                # 显示器重绘会短暂争用 Python 运行时间；显式留出输出缓冲，
+                # 避免部分声卡默认约 20 ms 的“高延迟”缓冲仍然欠载。
+                latency=self.output_latency_seconds,
+                device=device,
+                callback=self._audio_callback,
+                finished_callback=lambda: self._stream_finished(generation),
+            )
+        if self._uses_shared_output():
+            if self._cue_stream is not None:
+                cue = self._cue_stream
+                self._cue_stream = None
+                self._dispose_stream(cue)
+            return
+        if self._cue_stream is not None:
+            return
+        cue_device, cue_channels = self._resolve_output_device(
+            self.cue_output_device,
+            cached_name=self._cue_output_device_name,
+            cached_hostapi=self._cue_output_device_hostapi,
+            role="耳返",
+        )
+        if cue_device is not None:
+            raw = sd.query_devices(cue_device)
+            self._cue_output_device_name = str(raw["name"])
+            self._cue_output_device_hostapi = int(raw["hostapi"])
+            if isinstance(cue_device, int):
+                self.cue_output_device = cue_device
+        self._cue_stream_generation += 1
+        cue_generation = self._cue_stream_generation
+        # 耳返单独开流时多留一点缓冲，降低与主输出抢锁时的欠载概率。
+        cue_latency = max(self.output_latency_seconds, 0.22)
+        self._cue_stream = sd.OutputStream(
             samplerate=self._pcm.sample_rate_hz,
-            channels=channels,
+            channels=cue_channels,
             dtype="float32",
             blocksize=self.block_size_frames,
-            # 显示器重绘会短暂争用 Python 运行时间；显式留出输出缓冲，
-            # 避免部分声卡默认约 20 ms 的“高延迟”缓冲仍然欠载。
-            latency=self.output_latency_seconds,
-            device=device,
-            callback=self._audio_callback,
-            finished_callback=lambda: self._stream_finished(generation),
+            latency=cue_latency,
+            device=cue_device,
+            callback=self._cue_audio_callback,
+            finished_callback=lambda: self._cue_stream_finished(cue_generation),
         )
 
-    def _resolve_output_device(self) -> tuple[int | str | None, int]:
+    def _resolve_output_device(
+        self,
+        configured_device: int | str | None,
+        *,
+        cached_name: str | None,
+        cached_hostapi: int | None,
+        role: str,
+    ) -> tuple[int | str | None, int]:
         """Resolve a reconnected device by identity instead of its volatile index."""
-        configured_device = self.output_device
         if configured_device is None:
             return None, 2
 
-        if self._output_device_name is not None:
+        if cached_name is not None:
             for index, raw in enumerate(sd.query_devices()):
                 if (
-                    str(raw["name"]) == self._output_device_name
-                    and int(raw["hostapi"]) == self._output_device_hostapi
+                    str(raw["name"]) == cached_name
+                    and int(raw["hostapi"]) == cached_hostapi
                     and int(raw["max_output_channels"]) > 0
                 ):
                     resolved_index = int(raw.get("index", index))
-                    self.output_device = resolved_index
                     return resolved_index, min(2, int(raw["max_output_channels"]))
-            raise RuntimeError(f"所选音频输出设备“{self._output_device_name}”尚未连接")
+            raise RuntimeError(f"所选{role}设备“{cached_name}”尚未连接")
 
         raw = sd.query_devices(configured_device)
         output_channels = int(raw["max_output_channels"])
         if output_channels <= 0:
-            raise RuntimeError("所选设备不是音频输出设备，请在设置中重新选择")
-        self._output_device_name = str(raw["name"])
-        self._output_device_hostapi = int(raw["hostapi"])
+            raise RuntimeError(f"所选{role}设备不是音频输出设备，请在设置中重新选择")
         return configured_device, min(2, output_channels)
 
     def _audio_callback(
@@ -629,159 +768,367 @@ class StemMixerEngine(QObject):
         if getattr(status, "output_underflow", False):
             self._underflow_count += 1
         try:
+            # 短锁：推进播放头与 GainRamp；混音在锁外，避免堵住耳返回调。
             with self._lock:
                 if self._pcm is None or self._state != PlaybackState.PLAYING:
                     return
+                pcm = self._pcm
                 start_frames = self._position_frames
+                playback_rate = self._playback_rate
                 available_frames = min(
                     frames,
-                    math.ceil((self._pcm.canonical_frames - start_frames) / self._playback_rate),
+                    math.ceil((pcm.canonical_frames - start_frames) / playback_rate),
                 )
                 if available_frames <= 0:
                     self._state = PlaybackState.ENDED
                     return
-                mix = self._mix_buffer[:available_frames]
-                mix.fill(0.0)
-                if self._playback_rate == 1.0:
-                    self._mix_normal_speed(mix, start_frames, available_frames)
-                else:
-                    self._mix_slow_speed(mix, start_frames, available_frames)
-                self._mix_guide_beats(
-                    mix,
-                    start_frames,
-                    available_frames,
-                    self._playback_rate,
-                )
-                np.clip(mix, -1.0, 1.0, out=mix)
-                if outdata.shape[1] == 1:
-                    mono = self._mono_buffer[:available_frames]
-                    np.add(mix[:, 0], mix[:, 1], out=mono)
-                    np.multiply(mono, 0.5, out=mono)
-                    outdata[:available_frames, 0] = mono
-                else:
-                    outdata[:available_frames] = mix
+                # 主输出始终全轨；拍子机开闭/音量由播放页控制。
+                tracks = self._main_tracks
+                include_metronome = True
+                master_gain = self._master_gain
+                music_offset = min(available_frames, max(0, math.ceil(-start_frames)))
+                music_frames = available_frames - music_offset
+                if music_frames > 0:
+                    for track in pcm.tracks:
+                        gain = self._gain_buffer[track][:music_frames]
+                        self._ramps[track][0].render_into(gain[:, 0], music_frames)
+                        self._ramps[track][1].render_into(gain[:, 1], music_frames)
                 self._position_frames = min(
-                    float(self._pcm.canonical_frames),
-                    start_frames + available_frames * self._playback_rate,
+                    float(pcm.canonical_frames),
+                    start_frames + available_frames * playback_rate,
                 )
                 dac_time_raw = getattr(time_info, "outputBufferDacTime", None)
                 dac_time = float(dac_time_raw) if dac_time_raw is not None else None
                 with self._clock_lock:
                     self._clock.update_submission(start_frames, self._position_frames, dac_time)
-                if self._position_frames >= self._pcm.canonical_frames:
+                if self._position_frames >= pcm.canonical_frames:
                     self._state = PlaybackState.ENDED
+                if (
+                    include_metronome
+                    and self._count_in_active
+                    and start_frames + available_frames * playback_rate
+                    >= self._count_in_target_frame
+                ):
+                    self._count_in_active = False
+                guide_snapshot = self._guide_mix_snapshot() if include_metronome else None
+
+            mix = self._mix_buffer[:available_frames]
+            mix.fill(0.0)
+            if playback_rate == 1.0:
+                self._mix_pcm_normal(
+                    pcm,
+                    mix,
+                    start_frames,
+                    available_frames,
+                    tracks=tracks,
+                    master_gain=master_gain,
+                    gain_buffer=self._gain_buffer,
+                    track_buffer=self._track_buffer,
+                    gains_pre_rendered=True,
+                )
+            else:
+                self._mix_pcm_slow(
+                    pcm,
+                    mix,
+                    start_frames,
+                    available_frames,
+                    playback_rate=playback_rate,
+                    tracks=tracks,
+                    master_gain=master_gain,
+                    gain_buffer=self._gain_buffer,
+                    track_buffer=self._track_buffer,
+                    gains_pre_rendered=True,
+                )
+            if guide_snapshot is not None:
+                self._mix_guide_beats_snapshot(
+                    mix,
+                    start_frames,
+                    available_frames,
+                    playback_rate,
+                    guide_snapshot,
+                    advance_count_in=True,
+                )
+            np.clip(mix, -1.0, 1.0, out=mix)
+            if outdata.shape[1] == 1:
+                mono = self._mono_buffer[:available_frames]
+                np.add(mix[:, 0], mix[:, 1], out=mono)
+                np.multiply(mono, 0.5, out=mono)
+                outdata[:available_frames, 0] = mono
+            else:
+                outdata[:available_frames] = mix
         except Exception as exc:
             outdata.fill(0.0)
             with self._lock:
                 self._state = PlaybackState.ERROR
             self._errors.put(f"音频回调失败：{exc}")
 
-    def _mix_normal_speed(
+    def _cue_audio_callback(
         self,
+        outdata: NDArray[np.float32],
+        frames: int,
+        time_info: Any,
+        status: Any,
+    ) -> None:
+        """耳返从流：短锁快照后在锁外混音，避免与主输出互相卡住。"""
+        del time_info
+        outdata.fill(0.0)
+        if getattr(status, "output_underflow", False):
+            self._underflow_count += 1
+        try:
+            with self._lock:
+                if (
+                    self._pcm is None
+                    or self._state != PlaybackState.PLAYING
+                    or self._uses_shared_output()
+                ):
+                    return
+                pcm = self._pcm
+                playback_rate = self._playback_rate
+                main_frames = self._position_frames
+                if self._cue_read_frames is None:
+                    self._cue_read_frames = main_frames
+                else:
+                    # 主从设备时钟会漂；偏离过大时拉回主输出提交位置。
+                    drift = self._cue_read_frames - main_frames
+                    if abs(drift) > self.block_size_frames * 3:
+                        self._cue_read_frames = main_frames
+                start_frames = self._cue_read_frames
+                available_frames = min(
+                    frames,
+                    math.ceil((pcm.canonical_frames - start_frames) / playback_rate),
+                )
+                if available_frames <= 0:
+                    return
+                self._cue_read_frames = min(
+                    float(pcm.canonical_frames),
+                    start_frames + available_frames * playback_rate,
+                )
+                tracks = self._cue_tracks
+                # 耳返不受播放页轨静音 / 轨音量 / 主音量影响，仅用耳返音量。
+                master_gain = self._cue_gain
+                include_metronome = self._metronome_to_cue
+                constant_gains = {
+                    track: (1.0, 1.0)
+                    for track in tracks
+                    if track in pcm.tracks
+                }
+                guide_snapshot = self._guide_mix_snapshot() if include_metronome else None
+                if guide_snapshot is not None:
+                    # 耳返拍子机音量独立于轨道音量，也不跟播放页主音量/拍子机音量。
+                    guide_snapshot = {
+                        **guide_snapshot,
+                        "master_gain": self._cue_metronome_gain,
+                        "metronome_gains": (1.0, 1.0),
+                    }
+
+            mix = self._cue_mix_buffer[:available_frames]
+            mix.fill(0.0)
+            gains = self._cue_gain_buffer
+            music_offset = min(available_frames, max(0, math.ceil(-start_frames)))
+            music_frames = available_frames - music_offset
+            if music_frames > 0:
+                for track, (left_gain, right_gain) in constant_gains.items():
+                    gain = gains[track][:music_frames]
+                    gain[:, 0].fill(left_gain)
+                    gain[:, 1].fill(right_gain)
+            if playback_rate == 1.0:
+                self._mix_pcm_normal(
+                    pcm,
+                    mix,
+                    start_frames,
+                    available_frames,
+                    tracks=tracks,
+                    master_gain=master_gain,
+                    gain_buffer=gains,
+                    track_buffer=self._cue_track_buffer,
+                    gains_pre_rendered=True,
+                )
+            else:
+                self._mix_pcm_slow(
+                    pcm,
+                    mix,
+                    start_frames,
+                    available_frames,
+                    playback_rate=playback_rate,
+                    tracks=tracks,
+                    master_gain=master_gain,
+                    gain_buffer=gains,
+                    track_buffer=self._cue_track_buffer,
+                    gains_pre_rendered=True,
+                )
+            if guide_snapshot is not None:
+                self._mix_guide_beats_snapshot(
+                    mix,
+                    start_frames,
+                    available_frames,
+                    playback_rate,
+                    guide_snapshot,
+                    advance_count_in=False,
+                )
+            np.clip(mix, -1.0, 1.0, out=mix)
+            if outdata.shape[1] == 1:
+                mono = self._cue_mono_buffer[:available_frames]
+                np.add(mix[:, 0], mix[:, 1], out=mono)
+                np.multiply(mono, 0.5, out=mono)
+                outdata[:available_frames, 0] = mono
+            else:
+                outdata[:available_frames] = mix
+        except Exception as exc:
+            outdata.fill(0.0)
+            self._errors.put(f"耳返回调失败：{exc}")
+
+    def _guide_mix_snapshot(self) -> dict[str, Any] | None:
+        if not self._guide_enabled or self._beat_click.size == 0:
+            return None
+        return {
+            "count_in_active": self._count_in_active,
+            "count_in_session": self._count_in_session,
+            "count_in_target": self._count_in_target_frame,
+            "count_in_beats": self._count_in_beat_frames,
+            "count_in_downbeats": self._count_in_downbeat_frames,
+            "metronome_mode": self._metronome_mode,
+            "song_beats": self._song_beat_frames,
+            "song_downbeats": self._song_downbeat_frames,
+            "beat_click": self._beat_click,
+            "downbeat_click": self._downbeat_click,
+            "metronome_gains": self._metronome_gains,
+            "master_gain": self._master_gain,
+        }
+
+    def _mix_pcm_normal(
+        self,
+        pcm: PcmSongData,
         mix: NDArray[np.float32],
         start_frame: float,
         frame_count: int,
+        *,
+        tracks: frozenset[TrackKind],
+        master_gain: float,
+        gain_buffer: dict[TrackKind, NDArray[np.float32]],
+        track_buffer: NDArray[np.float32],
+        gains_pre_rendered: bool,
     ) -> None:
-        """按原速混音，保留原有的零拷贝切片路径。"""
-        if self._pcm is None:
-            return
+        """按原速混音；可在音频锁外调用（PCM 只读）。"""
+        del gains_pre_rendered
         music_offset = min(frame_count, max(0, math.ceil(-start_frame)))
         music_frames = frame_count - music_offset
         if music_frames <= 0:
             return
         source_start = max(0, int(start_frame))
         music_mix = mix[music_offset : music_offset + music_frames]
-        for track, source in self._pcm.tracks.items():
-            gain = self._gain_buffer[track][:music_frames]
-            self._ramps[track][0].render_into(gain[:, 0], music_frames)
-            self._ramps[track][1].render_into(gain[:, 1], music_frames)
-            track_buffer = self._track_buffer[:music_frames]
+        work_track = track_buffer[:music_frames]
+        for track, source in pcm.tracks.items():
+            if track not in tracks:
+                continue
+            gain = gain_buffer[track][:music_frames]
             np.multiply(
                 source[source_start : source_start + music_frames],
                 gain,
-                out=track_buffer,
+                out=work_track,
             )
-            np.add(music_mix, track_buffer, out=music_mix)
-        np.multiply(music_mix, self._master_gain, out=music_mix)
+            np.add(music_mix, work_track, out=music_mix)
+        np.multiply(music_mix, master_gain, out=music_mix)
 
-    def _mix_slow_speed(
+    def _mix_pcm_slow(
         self,
+        pcm: PcmSongData,
         mix: NDArray[np.float32],
         start_frame: float,
         frame_count: int,
+        *,
+        playback_rate: float,
+        tracks: frozenset[TrackKind],
+        master_gain: float,
+        gain_buffer: dict[TrackKind, NDArray[np.float32]],
+        track_buffer: NDArray[np.float32],
+        gains_pre_rendered: bool,
     ) -> None:
-        """线性重采样实现慢速播放，各轨始终共用同一时间轴。"""
-        if self._pcm is None:
-            return
-        positions = start_frame + np.arange(frame_count, dtype=np.float64) * self._playback_rate
+        """慢速混音；可在音频锁外调用（PCM 只读）。"""
+        del gains_pre_rendered
+        positions = start_frame + np.arange(frame_count, dtype=np.float64) * playback_rate
         music_offset = int(np.searchsorted(positions, 0.0, side="left"))
         if music_offset >= frame_count:
             return
         source_positions = np.clip(
             positions[music_offset:],
             0.0,
-            float(self._pcm.canonical_frames - 1),
+            float(pcm.canonical_frames - 1),
         )
         left = np.floor(source_positions).astype(np.int64)
-        right = np.minimum(left + 1, self._pcm.canonical_frames - 1)
+        right = np.minimum(left + 1, pcm.canonical_frames - 1)
         fraction = np.asarray(source_positions - left, dtype=np.float32)[:, np.newaxis]
         music_frames = frame_count - music_offset
         music_mix = mix[music_offset:]
-        for track, source in self._pcm.tracks.items():
-            gain = self._gain_buffer[track][:music_frames]
-            self._ramps[track][0].render_into(gain[:, 0], music_frames)
-            self._ramps[track][1].render_into(gain[:, 1], music_frames)
-            track_buffer = self._track_buffer[:music_frames]
-            np.subtract(source[right], source[left], out=track_buffer)
-            np.multiply(track_buffer, fraction, out=track_buffer)
-            np.add(track_buffer, source[left], out=track_buffer)
-            np.multiply(track_buffer, gain, out=track_buffer)
-            np.add(music_mix, track_buffer, out=music_mix)
-        np.multiply(music_mix, self._master_gain, out=music_mix)
+        work_track = track_buffer[:music_frames]
+        for track, source in pcm.tracks.items():
+            if track not in tracks:
+                continue
+            gain = gain_buffer[track][:music_frames]
+            np.subtract(source[right], source[left], out=work_track)
+            np.multiply(work_track, fraction, out=work_track)
+            np.add(work_track, source[left], out=work_track)
+            np.multiply(work_track, gain, out=work_track)
+            np.add(music_mix, work_track, out=music_mix)
+        np.multiply(music_mix, master_gain, out=music_mix)
 
-    def _mix_guide_beats(
+    def _mix_guide_beats_snapshot(
         self,
         mix: NDArray[np.float32],
         start_frame: float,
         frame_count: int,
         playback_rate: float,
+        snapshot: dict[str, Any],
+        *,
+        advance_count_in: bool,
     ) -> None:
-        if not self._guide_enabled or self._beat_click.size == 0:
-            return
-        if self._count_in_active:
-            self._mix_click_frames(
+        del advance_count_in
+        if snapshot["count_in_active"] or (
+            snapshot["count_in_session"] and start_frame < snapshot["count_in_target"]
+        ):
+            self._mix_click_frames_with(
                 mix,
                 start_frame,
                 frame_count,
-                self._count_in_beat_frames,
-                self._count_in_downbeat_frames,
+                snapshot["count_in_beats"],
+                snapshot["count_in_downbeats"],
                 playback_rate,
+                beat_click=snapshot["beat_click"],
+                downbeat_click=snapshot["downbeat_click"],
+                metronome_gains=snapshot["metronome_gains"],
+                master_gain=snapshot["master_gain"],
             )
-            if start_frame + frame_count * playback_rate >= self._count_in_target_frame:
-                self._count_in_active = False
-        if self._metronome_mode == "full" and self._song_beat_frames.size > 0:
-            self._mix_click_frames(
+        if snapshot["metronome_mode"] == "full" and snapshot["song_beats"].size > 0:
+            self._mix_click_frames_with(
                 mix,
                 start_frame,
                 frame_count,
-                self._song_beat_frames,
-                self._song_downbeat_frames,
+                snapshot["song_beats"],
+                snapshot["song_downbeats"],
                 playback_rate,
+                beat_click=snapshot["beat_click"],
+                downbeat_click=snapshot["downbeat_click"],
+                metronome_gains=snapshot["metronome_gains"],
+                master_gain=snapshot["master_gain"],
             )
 
-    def _mix_click_frames(
+    def _mix_click_frames_with(
         self,
         mix: NDArray[np.float32],
         start_frame: float,
         frame_count: int,
         beat_frames: NDArray[np.int64],
         accent_frames: NDArray[np.int64],
-        playback_rate: float = 1.0,
+        playback_rate: float,
+        *,
+        beat_click: NDArray[np.float32],
+        downbeat_click: NDArray[np.float32],
+        metronome_gains: tuple[float, float],
+        master_gain: float,
     ) -> None:
         if beat_frames.size == 0:
             return
         end_frame = start_frame + frame_count * playback_rate
-        click_frames = self._beat_click.size
+        click_frames = beat_click.size
         first = int(
             np.searchsorted(
                 beat_frames,
@@ -790,6 +1137,7 @@ class StemMixerEngine(QObject):
             )
         )
         last = int(np.searchsorted(beat_frames, end_frame, side="left"))
+        left_gain, right_gain = metronome_gains
         for beat_frame in beat_frames[first:last]:
             beat_frame_value = int(beat_frame)
             accent_index = int(np.searchsorted(accent_frames, beat_frame_value))
@@ -797,7 +1145,7 @@ class StemMixerEngine(QObject):
                 accent_index < accent_frames.size
                 and accent_frames[accent_index] == beat_frame_value
             )
-            click = self._downbeat_click if is_accent else self._beat_click
+            click = downbeat_click if is_accent else beat_click
             target_start = max(0, math.ceil((beat_frame_value - start_frame) / playback_rate))
             source_start = max(
                 0,
@@ -808,8 +1156,7 @@ class StemMixerEngine(QObject):
                 continue
             target_end = target_start + sample_count
             source_end = source_start + sample_count
-            scaled = click[source_start:source_end] * self._master_gain
-            left_gain, right_gain = self._metronome_gains
+            scaled = click[source_start:source_end] * master_gain
             mix[target_start:target_end, 0] += scaled * left_gain
             mix[target_start:target_end, 1] += scaled * right_gain
 
@@ -835,6 +1182,7 @@ class StemMixerEngine(QObject):
 
     def _stream_finished(self, generation: int | None = None) -> None:
         retired_stream: sd.OutputStream | None = None
+        retired_cue: sd.OutputStream | None = None
         with self._lock:
             if (
                 self._stream is None
@@ -843,13 +1191,31 @@ class StemMixerEngine(QObject):
             ):
                 return
             retired_stream = self._stream
+            retired_cue = self._cue_stream
             self._stream = None
+            self._cue_stream = None
             self._state = PlaybackState.ERROR
         # The finished callback runs on PortAudio's thread.  Closing the stream
         # there can deadlock the backend, so hand it to the Qt timer thread.
         if retired_stream is not None:
             self._retired_streams.put(retired_stream)
+        if retired_cue is not None:
+            self._retired_streams.put(retired_cue)
         self._errors.put("播放期间音频输出设备已断开或停止响应")
+
+    def _cue_stream_finished(self, generation: int | None = None) -> None:
+        retired_stream: sd.OutputStream | None = None
+        with self._lock:
+            if (
+                self._cue_stream is None
+                or (generation is not None and generation != self._cue_stream_generation)
+            ):
+                return
+            retired_stream = self._cue_stream
+            self._cue_stream = None
+        if retired_stream is not None:
+            self._retired_streams.put(retired_stream)
+        self._errors.put("播放期间耳返输出设备已断开或停止响应")
 
     def _dispose_retired_streams(self) -> None:
         while True:

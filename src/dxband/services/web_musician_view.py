@@ -8,8 +8,10 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any, cast
 
+from dxband.analysis.beat_calibration import quantize_melody_to_bar_grid
 from dxband.analysis.chord_notation import (
     CHORD_DISPLAY_MODES,
     capo_for_c_chords,
@@ -1169,6 +1171,21 @@ def _add_bass_to_rows(package: SongPackage, rows: list[dict[str, Any]]) -> None:
 
 
 def build_web_musician_song(package: SongPackage, chord_mode: str) -> dict[str, object]:
+    # Stem beat calibration used to clear melody sixteenth indices. Repair that
+    # damaged shape (bars and notes both missing score steps) so keyboard/guitar
+    # duration underlines can render again.
+    melody = package.melody
+    if (
+        melody is not None
+        and melody.notes
+        and melody.bars
+        and all(bar.start_16th is None for bar in melody.bars)
+        and all(note.start_16th is None for note in melody.notes)
+    ):
+        package = replace(
+            package,
+            melody=quantize_melody_to_bar_grid(melody, package.config.duration_ms),
+        )
     musical = package.config.musical
     beat_times_ms, downbeat_times_ms = complete_beat_grid(
         tuple(musical.beat_times_ms),

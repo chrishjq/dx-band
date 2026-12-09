@@ -75,6 +75,10 @@ class MixerSettings:
     cue_tracks: frozenset[TrackKind] = field(default_factory=_default_cue_tracks)
     metronome_to_main: bool = True
     metronome_to_cue: bool = True
+    # 耳返轨道音量（0–1）；主输出音量仍用 master_volume / 播放页主音量
+    cue_volume: float = 0.85
+    # 耳返拍子机音量（0–1），独立于耳返轨道音量
+    cue_metronome_volume: float = 0.85
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +89,8 @@ class BackgroundVideoSettings:
 
 @dataclass(frozen=True, slots=True)
 class SingerDisplaySettings:
-    beat_lights_visible: bool = False
+    # 拍子灯跟随 music_info_visible，默认一并开启。
+    beat_lights_visible: bool = True
     music_info_visible: bool = True
 
 
@@ -237,15 +242,17 @@ class SettingsService:
         self.settings.sync()
 
     def load_singer_display_settings(self) -> SingerDisplaySettings:
-        """读取歌手屏歌曲信息的显示状态。"""
+        """读取歌手屏显示状态；拍子灯跟随歌曲信息开关。"""
+        music_info_visible = self._to_bool(
+            self.settings.value("screens/singer_music_info_visible", True)
+        )
         return SingerDisplaySettings(
-            music_info_visible=self._to_bool(
-                self.settings.value("screens/singer_music_info_visible", True)
-            ),
+            beat_lights_visible=music_info_visible,
+            music_info_visible=music_info_visible,
         )
 
     def save_singer_display_settings(self, value: SingerDisplaySettings) -> None:
-        """持久化歌手屏歌曲信息的显示状态。"""
+        """持久化歌手屏歌曲信息的显示状态；拍子灯不单独存盘。"""
         self.settings.remove("screens/singer_beat_lights_visible")
         self.settings.setValue("screens/singer_music_info_visible", value.music_info_visible)
         self.settings.sync()
@@ -257,6 +264,15 @@ class SettingsService:
     def save_auto_play_next(self, enabled: bool) -> None:
         """保存自动续播开关，与具体歌曲无关。"""
         self.settings.setValue("playback/auto_play_next", enabled)
+        self.settings.sync()
+
+    def load_loop_playlist(self) -> bool:
+        """读取播放列表循环播放开关。"""
+        return str(self.settings.value("playback/loop_playlist", False)).lower() in {"true", "1"}
+
+    def save_loop_playlist(self, enabled: bool) -> None:
+        """保存循环播放开关；开启后末曲之后回到列表开头。"""
+        self.settings.setValue("playback/loop_playlist", enabled)
         self.settings.sync()
 
     def load_web_display_enabled(self, display: str) -> bool:
@@ -348,13 +364,26 @@ class SettingsService:
                     )
                 )
             )
-            metronome_to_main = self._to_bool(self.settings.value("mix/metronome_to_main", True))
             metronome_to_cue = self._to_bool(self.settings.value("mix/metronome_to_cue", True))
+            raw_cue_volume = self.settings.value("mix/cue_volume", 0.85)
+            try:
+                cue_volume = max(0.0, min(1.0, float(str(raw_cue_volume))))
+            except (TypeError, ValueError):
+                cue_volume = 0.85
+            raw_cue_click = self.settings.value("mix/cue_metronome_volume", 0.85)
+            try:
+                cue_metronome_volume = max(0.0, min(1.0, float(str(raw_cue_click))))
+            except (TypeError, ValueError):
+                cue_metronome_volume = 0.85
         else:
             main_tracks = _default_main_tracks()
             cue_tracks = _default_cue_tracks()
-            metronome_to_main = True
             metronome_to_cue = True
+            cue_volume = 0.85
+            cue_metronome_volume = 0.85
+        # 主输出轨与拍子机由播放页控制；设置里主输出始终全开拍子机路由。
+        main_tracks = _default_main_tracks()
+        metronome_to_main = True
         return MixerSettings(
             master_volume=volume,
             muted_tracks=muted,
@@ -365,6 +394,8 @@ class SettingsService:
             cue_tracks=cue_tracks,
             metronome_to_main=metronome_to_main,
             metronome_to_cue=metronome_to_cue,
+            cue_volume=cue_volume,
+            cue_metronome_volume=cue_metronome_volume,
         )
 
     def save_mixer_settings(self, value: MixerSettings) -> None:
@@ -381,8 +412,15 @@ class SettingsService:
         self.settings.setValue("mix/metronome_gain_db_r", right_click)
         self.settings.setValue("mix/metronome_gain_db", left_click)
         self.settings.setValue("mix/bus_routing_version", 1)
-        self.settings.setValue("mix/metronome_to_main", value.metronome_to_main)
+        self.settings.setValue("mix/metronome_to_main", True)
         self.settings.setValue("mix/metronome_to_cue", value.metronome_to_cue)
+        self.settings.setValue(
+            "mix/cue_volume", max(0.0, min(1.0, float(value.cue_volume)))
+        )
+        self.settings.setValue(
+            "mix/cue_metronome_volume",
+            max(0.0, min(1.0, float(value.cue_metronome_volume))),
+        )
         for track in TrackKind:
             self.settings.setValue(f"mix/muted/{track.value}", track in value.muted_tracks)
             left_db, right_db = value.track_gain_db.get(track, (0.0, 0.0))

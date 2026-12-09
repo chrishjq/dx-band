@@ -316,7 +316,8 @@ QTabBar::tab:selected {
     border-color: #4b80bc;
 }
 
-QFrame#settingsPanel {
+QFrame#settingsPanel,
+QFrame#settingsBusPanel {
     background-color: #1b1d22;
     border: 1px solid #34373e;
     border-radius: 9px;
@@ -329,10 +330,15 @@ QLabel#settingsPanelTitle {
 }
 
 QLabel#settingsPanelSubtitle,
+QLabel#settingsBusHeading,
 QLabel#settingsPreviewDetail,
 QLabel#settingsFooterHint {
     color: #7f858e;
     font-size: 11px;
+}
+
+QLabel#settingsBusHeading {
+    font-weight: 600;
 }
 
 QLabel#settingsSectionLabel {

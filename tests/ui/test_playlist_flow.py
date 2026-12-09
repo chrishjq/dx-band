@@ -104,6 +104,47 @@ def test_playlist_manual_next_stays_stopped_and_auto_next_plays(
     window.close()
 
 
+def test_playlist_loop_wraps_to_first_song_when_finished(
+    qtbot: QtBot,
+    monkeypatch: MonkeyPatch,
+    tmp_path: Path,
+    package_factory: Callable[[], Path],
+) -> None:
+    first_path = package_factory()
+    second_id = "20260930-193001-b1c2d3e4"
+    second_path = _copy_song(first_path, second_id, "第二首歌")
+
+    settings = QSettings(str(tmp_path / "playlist-loop.ini"), QSettings.Format.IniFormat)
+    settings.setValue("library/root", str(tmp_path))
+    settings_service = SettingsService(settings)
+    monkeypatch.setattr(main_window, "SettingsService", lambda: settings_service)
+    window = main_window.MainWindow()
+    qtbot.addWidget(window)
+
+    window._add_to_playlist((first_path, second_path))
+    window.playback_controller._package = window._available_songs[second_id]
+    window._current_playlist_index = 1
+    window._refresh_playlist()
+    assert not window.playback_page.next_song_button.isEnabled()
+    assert "暂无后续歌曲" in window.playback_page.next_song_label.text()
+
+    window.playback_page.loop_playlist_check.setChecked(True)
+    assert settings_service.load_loop_playlist()
+    assert window.playback_page.next_song_button.isEnabled()
+    assert window.playback_page.next_song_label.text() == "下一首：测试歌曲 — 测试歌手"
+
+    requests: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(
+        window.library_controller,
+        "load_path",
+        lambda path, auto_play=False: requests.append((path, auto_play)),
+    )
+    window.playback_page.auto_play_next_check.setChecked(True)
+    window._song_finished()
+    assert requests == [(first_path, True)]
+    window.close()
+
+
 def test_library_double_click_auditions_in_playback_without_adding_to_playlist(
     qtbot: QtBot,
     monkeypatch: MonkeyPatch,

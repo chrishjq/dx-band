@@ -1880,6 +1880,134 @@ def test_musician_switches_between_keys_drums_and_bass_and_toggles_more_menu(
         server.stop()
 
 
+def test_musician_sixteenth_notes_keep_shared_melody_font_size(qtbot: QtBot) -> None:
+    server = WebMusicianServer()
+    server.start(preferred_port=0)
+    assert server.local_url is not None
+    server.set_song(
+        {
+            "title": "十六分音符字号",
+            "artist": "",
+            "original_key": "C",
+            "bpm": 120,
+            "beats_per_bar": 4,
+            "melody_key": 0,
+            "melody_tonic_midi": 60,
+            "rows": [
+                {
+                    "layout": "bars",
+                    "score_bar": True,
+                    "start_ms": 0,
+                    "end_ms": 2000,
+                    "beats": [
+                        {
+                            "at_ms": 0,
+                            "bar_start": True,
+                            "start_16th": 0,
+                            "melody_events": [
+                                {
+                                    "kind": "note",
+                                    "midi": 60,
+                                    "start_16th": 0,
+                                    "duration_16ths": 4,
+                                }
+                            ],
+                        },
+                        {
+                            "at_ms": 500,
+                            "bar_start": False,
+                            "start_16th": 4,
+                            "melody_events": [
+                                {
+                                    "kind": "note",
+                                    "midi": midi,
+                                    "start_16th": step,
+                                    "duration_16ths": 1,
+                                }
+                                for midi, step in ((62, 4), (64, 5), (65, 6), (67, 7))
+                            ],
+                        },
+                        {
+                            "at_ms": 1000,
+                            "bar_start": False,
+                            "start_16th": 8,
+                            "melody_events": [
+                                {
+                                    "kind": "note",
+                                    "midi": 69,
+                                    "start_16th": 8,
+                                    "duration_16ths": 2,
+                                },
+                                {
+                                    "kind": "note",
+                                    "midi": 71,
+                                    "start_16th": 10,
+                                    "duration_16ths": 2,
+                                },
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+    browser = QWebEngineView()
+    qtbot.addWidget(browser)
+    browser.setFixedSize(720, 520)
+    browser.show()
+    browser.setUrl(QUrl(server.local_url))
+    readings: list[object] = []
+    data: dict[str, object] | None = None
+
+    def read_sizes() -> dict[str, object] | None:
+        browser.page().runJavaScript(
+            """JSON.stringify((() => {
+              const groups = Array.from(document.querySelectorAll('.beat-cell .melody-group'));
+              if (groups.length < 2) return null;
+              const sizes = groups.map(group => parseFloat(getComputedStyle(group).fontSize));
+              const overflows = groups.filter(group => {
+                const notes = group.querySelectorAll('.melody-note');
+                if (!notes.length) return false;
+                const cell = group.closest('.beat-cell').getBoundingClientRect();
+                return notes[0].getBoundingClientRect().left < cell.left + 1 ||
+                  notes[notes.length - 1].getBoundingClientRect().right > cell.right - 1;
+              }).length;
+              return {
+                sizes,
+                uniqueSizes: new Set(sizes.map(size => size.toFixed(2))).size,
+                overflows,
+                minSize: Math.min(...sizes),
+              };
+            })())""",
+            readings.append,
+        )
+        raw = readings.pop(0) if readings else None
+        return json.loads(raw) if isinstance(raw, str) and raw else None
+
+    def ready() -> bool:
+        nonlocal data
+        payload = read_sizes()
+        if (
+            payload is not None
+            and payload.get("uniqueSizes") == 1
+            and float(payload.get("minSize") or 0) >= 11
+            and payload.get("overflows") == 0
+        ):
+            data = payload
+            return True
+        return False
+
+    try:
+        qtbot.waitUntil(ready, timeout=10000)
+        assert data is not None
+        assert data["uniqueSizes"] == 1
+        assert float(data["minSize"]) >= 11
+        assert data["overflows"] == 0
+    finally:
+        browser.close()
+        server.stop()
+
+
 def test_musician_beams_rests_continuously_with_adjacent_notes(qtbot: QtBot) -> None:
     server = WebMusicianServer()
     server.start(preferred_port=0)

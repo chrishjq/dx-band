@@ -12,6 +12,7 @@ from dxband.analysis.beat_calibration import (
     BeatGridCalibration,
     adjust_existing_beat_grid,
     auto_analyze_beats_from_stems,
+    quantize_melody_to_bar_grid,
     rebar_melody_document,
     refine_beats_with_stems_if_needed,
     select_best_downbeat_offset,
@@ -286,7 +287,7 @@ def test_adjust_existing_beat_grid_half_and_double_speed() -> None:
     assert div6.beat_times_ms == (1000, 2000, 3000)
 
 
-def test_rebar_melody_document_rebuilds_contiguous_bars_and_clears_16ths() -> None:
+def test_rebar_melody_document_rebuilds_contiguous_bars_and_requantizes_16ths() -> None:
     melody = MelodyDocument(
         tonic_midi=62,
         coverage_end_ms=9000,
@@ -297,6 +298,14 @@ def test_rebar_melody_document_rebuilds_contiguous_bars_and_clears_16ths() -> No
                 midi=64,
                 source="vocals",
                 start_16th=0,
+                duration_16ths=4,
+            ),
+            MelodyNote(
+                start_ms=1500,
+                end_ms=2000,
+                midi=66,
+                source="vocals",
+                start_16th=4,
                 duration_16ths=4,
             ),
         ],
@@ -322,5 +331,43 @@ def test_rebar_melody_document_rebuilds_contiguous_bars_and_clears_16ths() -> No
     assert len(rebarred.bars) == 2
     assert rebarred.bars[0].beat_times_ms == [1000, 2000, 3000, 4000]
     assert rebarred.bars[1].beat_times_ms == [5000, 6000, 7000, 8000]
-    assert all(note.start_16th is None and note.duration_16ths is None for note in rebarred.notes)
-    assert all(chord.start_16th is None for chord in rebarred.chords)
+    assert rebarred.bars[0].start_16th == 0
+    assert rebarred.bars[0].end_16th == 16
+    assert rebarred.bars[1].start_16th == 16
+    assert rebarred.bars[1].end_16th == 32
+    assert all(
+        note.start_16th is not None and note.duration_16ths is not None
+        for note in rebarred.notes
+    )
+    assert rebarred.notes[0].start_16th == 0
+    assert rebarred.notes[0].duration_16ths == 2
+    assert rebarred.notes[1].start_16th == 2
+    assert rebarred.notes[1].duration_16ths == 2
+    assert all(chord.start_16th is not None for chord in rebarred.chords)
+    assert rebarred.chords[0].start_16th == 0
+
+
+def test_quantize_melody_to_bar_grid_repairs_cleared_score_steps() -> None:
+    melody = MelodyDocument(
+        tonic_midi=60,
+        coverage_end_ms=4000,
+        notes=[
+            MelodyNote(start_ms=1000, end_ms=1250, midi=60, source="vocals"),
+            MelodyNote(start_ms=1250, end_ms=1500, midi=62, source="vocals"),
+            MelodyNote(start_ms=1500, end_ms=2000, midi=64, source="vocals"),
+        ],
+        chords=[MelodyChord(at_ms=1000, chord="C")],
+        bars=[
+            MelodyBar(
+                start_ms=1000,
+                end_ms=3000,
+                beat_times_ms=[1000, 1500, 2000, 2500],
+            )
+        ],
+    )
+    quantized = quantize_melody_to_bar_grid(melody, duration_ms=4000)
+    assert quantized.bars[0].start_16th == 0
+    assert quantized.bars[0].end_16th == 16
+    assert [note.start_16th for note in quantized.notes] == [0, 2, 4]
+    assert [note.duration_16ths for note in quantized.notes] == [2, 2, 4]
+    assert quantized.chords[0].start_16th == 0

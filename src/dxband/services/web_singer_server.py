@@ -30,7 +30,15 @@ class WebSingerServer(WebMusicianServer):
 
 
 def build_web_singer_song(
-    lyrics: LyricsDocument, *, title: str, artist: str, original_key: str, bpm: int
+    lyrics: LyricsDocument,
+    *,
+    title: str,
+    artist: str,
+    original_key: str,
+    bpm: int,
+    beat_times_ms: list[int] | tuple[int, ...] = (),
+    downbeat_times_ms: list[int] | tuple[int, ...] = (),
+    beats_per_bar: int | None = None,
 ) -> dict[str, object]:
     display_lyrics = with_instrumental_markers(lyrics)
     return {
@@ -38,6 +46,11 @@ def build_web_singer_song(
         "artist": artist,
         "original_key": original_key,
         "bpm": bpm,
+        "beat_times_ms": [int(value) for value in beat_times_ms],
+        "downbeat_times_ms": [int(value) for value in downbeat_times_ms],
+        "beats_per_bar": (
+            beats_per_bar if beats_per_bar is not None and 1 <= beats_per_bar <= 12 else None
+        ),
         "lines": [
             {
                 "id": line.id,

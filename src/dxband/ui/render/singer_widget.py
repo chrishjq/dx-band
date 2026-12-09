@@ -93,8 +93,12 @@ class SingerWidget(OutputWindow):
         self.update()
 
     def set_beat_lights_visible(self, visible: bool) -> None:
-        """兼容旧设置；歌手屏和乐手屏不再显示拍子灯。"""
-        self.beat_lights_visible = False
+        """控制歌手屏底部拍子灯是否显示。"""
+        if self.beat_lights_visible == visible:
+            return
+        self.beat_lights_visible = visible
+        self._render_signature = None
+        self.update()
 
     def set_music_info_visible(self, visible: bool) -> None:
         """控制歌手屏顶部歌曲信息是否显示。"""
@@ -308,44 +312,44 @@ class SingerWidget(OutputWindow):
                 Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
                 self._visible_music_info(QFontMetrics(info_font), info_rect.width()),
             )
-        if context is None:
-            return
-        width = self.width() - 100
-        secondary_font_size = max(18, round(self.font_size * 5 / 7))
-        rows = self._visible_lyric_rows(context)
-        vertical_ratios = (0.25, 0.50, 0.75)
-        for (line, color, is_current), vertical_ratio in zip(
-            rows, vertical_ratios[: len(rows)], strict=True
-        ):
-            painter.setPen(color)
-            point_size = self.font_size if is_current else secondary_font_size
-            font = QFont(
-                self.lyrics_style.font_family,
-                point_size,
-            )
-            font.setWeight(QFont.Weight.Bold if is_current else QFont.Weight.Normal)
-            painter.setFont(font)
-            row_height = max(100, round(point_size * 1.8))
-            painter.drawText(
-                50,
-                round(self.height() * vertical_ratio - row_height / 2),
-                width,
-                row_height,
-                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                line.text,
-            )
-        if countdown_visible and context.next_countdown_ms is not None:
-            painter.setPen(self.lyrics_style.countdown_color)
-            painter.setFont(info_font)
-            painter.drawText(
-                self.rect().adjusted(0, 22, -30, 0),
-                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
-                (
-                    f"Next line in {max(0, math.ceil(context.next_countdown_ms / 1000))}s"
-                    if self.language == "en"
-                    else self.format_countdown(context.next_countdown_ms)
-                ),
-            )
+        if context is not None:
+            width = self.width() - 100
+            secondary_font_size = max(18, round(self.font_size * 5 / 7))
+            rows = self._visible_lyric_rows(context)
+            vertical_ratios = (0.25, 0.50, 0.75)
+            for (line, color, is_current), vertical_ratio in zip(
+                rows, vertical_ratios[: len(rows)], strict=True
+            ):
+                painter.setPen(color)
+                point_size = self.font_size if is_current else secondary_font_size
+                font = QFont(
+                    self.lyrics_style.font_family,
+                    point_size,
+                )
+                font.setWeight(QFont.Weight.Bold if is_current else QFont.Weight.Normal)
+                painter.setFont(font)
+                row_height = max(100, round(point_size * 1.8))
+                painter.drawText(
+                    50,
+                    round(self.height() * vertical_ratio - row_height / 2),
+                    width,
+                    row_height,
+                    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                    line.text,
+                )
+            if countdown_visible and context.next_countdown_ms is not None:
+                painter.setPen(self.lyrics_style.countdown_color)
+                painter.setFont(info_font)
+                painter.drawText(
+                    self.rect().adjusted(0, 22, -30, 0),
+                    Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
+                    (
+                        f"Next line in {max(0, math.ceil(context.next_countdown_ms / 1000))}s"
+                        if self.language == "en"
+                        else self.format_countdown(context.next_countdown_ms)
+                    ),
+                )
+        self._paint_beat_indicator(painter)
 
     def _paint_beat_indicator(self, painter: QPainter) -> None:
         """按小节内拍号逐个点亮，第一拍使用重拍色。"""

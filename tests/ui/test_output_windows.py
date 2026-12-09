@@ -467,7 +467,8 @@ def test_screen_manager_applies_singer_display_options_before_and_after_open(
     assert manager.singer_window is not None
     qtbot.addWidget(manager.singer_window)
 
-    assert not manager.singer_window.beat_lights_visible
+    # 拍子灯跟随「显示歌曲信息」。
+    assert manager.singer_window.beat_lights_visible
     assert manager.singer_window.music_info_visible
     manager.set_singer_display_options(True, False)
     assert not manager.singer_window.beat_lights_visible
@@ -572,11 +573,14 @@ def test_singer_countdown_is_drawn_at_top_right(qtbot: QtBot) -> None:
     )
 
 
-def test_singer_four_beat_bar_keeps_timing_without_drawing_lights(qtbot: QtBot) -> None:
+def test_singer_four_beat_bar_draws_beat_lights_when_song_info_visible(
+    qtbot: QtBot,
+) -> None:
     window = SingerWidget()
     qtbot.addWidget(window)
     window.resize(960, 540)
     window.set_document(_lyrics())
+    window.set_beat_lights_visible(True)
     window.set_music_info(
         "F",
         60,
@@ -603,11 +607,16 @@ def test_singer_four_beat_bar_keeps_timing_without_drawing_lights(qtbot: QtBot) 
     assert all(light.width() >= light.height() * 3 for light in lights)
 
     idle_colors = light_colors(900)
+    assert all(color != "#000000" for color in idle_colors)
     for beat_number, position_ms in enumerate(range(1_000, 5_000, 1_000)):
         colors = light_colors(position_ms)
         assert window.active_beat_light_index == beat_number
-        assert colors == idle_colors
-    assert light_colors(5_000) == idle_colors
+        assert colors[beat_number] != idle_colors[beat_number]
+        if beat_number == 0:
+            assert colors[0] == "#ffd166"
+        else:
+            assert colors[beat_number] == "#45d483"
+    assert light_colors(5_000)[0] == "#ffd166"
 
 
 def test_singer_beat_lights_follow_three_beat_bar(qtbot: QtBot) -> None:
@@ -653,6 +662,7 @@ def test_singer_display_options_hide_beat_bars_and_music_info(qtbot: QtBot) -> N
     qtbot.addWidget(window)
     window.resize(960, 540)
     window.set_document(_lyrics())
+    window.set_beat_lights_visible(True)
     window.set_music_info(
         "F",
         60,
@@ -664,13 +674,13 @@ def test_singer_display_options_hide_beat_bars_and_music_info(qtbot: QtBot) -> N
 
     visible_image = window.grab().toImage()
     scale = visible_image.devicePixelRatio()
-    assert not window.beat_lights_visible
-    assert all(
+    assert window.beat_lights_visible
+    assert any(
         visible_image.pixelColor(
             round(bar.center().x() * scale),
             round(bar.center().y() * scale),
         ).name()
-        == "#000000"
+        != "#000000"
         for bar in window._beat_light_rects()
     )
     assert any(

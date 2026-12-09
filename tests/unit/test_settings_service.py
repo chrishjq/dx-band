@@ -126,13 +126,21 @@ def test_singer_display_options_are_visible_by_default_and_persisted(
     assert service.load_singer_display_settings() == SingerDisplaySettings()
 
     expected = SingerDisplaySettings(
-        beat_lights_visible=False,
+        beat_lights_visible=True,
         music_info_visible=True,
     )
     service.save_singer_display_settings(expected)
 
     reopened = SettingsService(QSettings(str(settings_path), QSettings.Format.IniFormat))
     assert reopened.load_singer_display_settings() == expected
+
+    service.save_singer_display_settings(
+        SingerDisplaySettings(beat_lights_visible=True, music_info_visible=False)
+    )
+    assert reopened.load_singer_display_settings() == SingerDisplaySettings(
+        beat_lights_visible=False,
+        music_info_visible=False,
+    )
 
 
 def test_mixer_settings_are_persisted(tmp_path: Path) -> None:

@@ -15,7 +15,9 @@ from statistics import median
 import librosa
 import numpy as np
 
+from dxband.analysis.rhythm_grid import SixteenthSlot, build_sixteenth_grid
 from dxband.models.melody import MelodyBar, MelodyDocument
+from dxband.models.song import MusicalConfig
 
 _STEM_WEIGHTS: dict[str, float] = {
     "drums": 1.5,
@@ -581,6 +583,70 @@ def refine_beats_with_stems_if_needed(
     return None
 
 
+def _step_for_ms(at_ms: int, slots: Sequence[SixteenthSlot]) -> int:
+    starts = [slot.start_ms for slot in slots]
+    index = bisect_left(starts, at_ms)
+    if index <= 0:
+        return slots[0].step_16th
+    if index >= len(slots):
+        return slots[-1].step_16th
+    before, after = slots[index - 1], slots[index]
+    if abs(at_ms - before.start_ms) <= abs(after.start_ms - at_ms):
+        return before.step_16th
+    return after.step_16th
+
+
+def quantize_melody_to_bar_grid(
+    melody: MelodyDocument,
+    duration_ms: int,
+) -> MelodyDocument:
+    """Assign contiguous sixteenth indices to bars and snap events onto that grid.
+
+    Beat-calibration rebars keep millisecond note timings but previously cleared
+    score-grid fields. Rebuilding those fields from each bar's beat anchors lets
+    the musician screen draw duration underlines for keyboard/guitar again.
+    """
+    if not melody.bars:
+        return melody
+
+    bars: list[MelodyBar] = []
+    step = 0
+    for bar in melody.bars:
+        beat_count = max(1, len(bar.beat_times_ms) + bar.leading_rest_beats)
+        start_16th = step
+        end_16th = step + beat_count * 4
+        bars.append(bar.model_copy(update={"start_16th": start_16th, "end_16th": end_16th}))
+        step = end_16th
+
+    grid_duration_ms = max(duration_ms, bars[-1].end_ms, 1)
+    slotted = melody.model_copy(update={"bars": bars})
+    slots = build_sixteenth_grid(
+        grid_duration_ms,
+        MusicalConfig(original_key="C", bpm=120),
+        slotted,
+    )
+    if not slots:
+        return slotted
+
+    grid_end = slots[-1].step_16th + 1
+    notes = []
+    for note in melody.notes:
+        start = min(grid_end - 1, _step_for_ms(note.start_ms, slots))
+        end = min(grid_end, max(start + 1, _step_for_ms(note.end_ms, slots)))
+        notes.append(note.model_copy(update={"start_16th": start, "duration_16ths": end - start}))
+    chords = [
+        chord.model_copy(update={"start_16th": min(grid_end - 1, _step_for_ms(chord.at_ms, slots))})
+        for chord in melody.chords
+    ]
+    key_changes = [
+        change.model_copy(
+            update={"start_16th": min(grid_end - 1, _step_for_ms(change.at_ms, slots))}
+        )
+        for change in melody.key_changes
+    ]
+    return slotted.model_copy(update={"notes": notes, "chords": chords, "key_changes": key_changes})
+
+
 def rebar_melody_document(
     melody: MelodyDocument | None,
     calibration: BeatGridCalibration,
@@ -638,31 +704,32 @@ def rebar_melody_document(
             )
         )
 
-    stripped_notes = [
-        note.model_copy(update={"start_16th": None, "duration_16ths": None})
-        for note in melody.notes
-    ]
-    stripped_chords = [
-        chord.model_copy(update={"start_16th": None})
-        for chord in melody.chords
-    ]
-    stripped_key_changes = [
-        change.model_copy(update={"start_16th": None})
-        for change in melody.key_changes
-    ]
-
     coverage_end_ms = melody.coverage_end_ms
     if coverage_end_ms is not None and bars:
         coverage_end_ms = max(coverage_end_ms, bars[-1].end_ms)
         if duration_ms > 0:
             coverage_end_ms = min(max(duration_ms, bars[-1].end_ms), coverage_end_ms)
 
+    # Keep millisecond timings from the decoder; score-grid indices are rebuilt
+    # from the calibrated bar anchors so duration underlines stay available.
     payload = melody.model_dump(mode="python")
     payload.update(
         coverage_end_ms=coverage_end_ms,
-        notes=[item.model_dump(mode="python") for item in stripped_notes],
-        chords=[item.model_dump(mode="python") for item in stripped_chords],
-        key_changes=[item.model_dump(mode="python") for item in stripped_key_changes],
+        notes=[
+            note.model_copy(update={"start_16th": None, "duration_16ths": None}).model_dump(
+                mode="python"
+            )
+            for note in melody.notes
+        ],
+        chords=[
+            chord.model_copy(update={"start_16th": None}).model_dump(mode="python")
+            for chord in melody.chords
+        ],
+        key_changes=[
+            change.model_copy(update={"start_16th": None}).model_dump(mode="python")
+            for change in melody.key_changes
+        ],
         bars=[bar.model_dump(mode="python") for bar in bars],
     )
-    return MelodyDocument.model_validate(payload, strict=True)
+    rebarred = MelodyDocument.model_validate(payload, strict=True)
+    return quantize_melody_to_bar_grid(rebarred, duration_ms)

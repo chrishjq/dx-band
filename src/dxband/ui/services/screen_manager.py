@@ -47,7 +47,7 @@ class ScreenManager(QObject):
         self.musician_chord_mode = "degree"
         self.musician_beat_lights_visible = False
         self.audience_font_family = "PingFang SC"
-        self.singer_beat_lights_visible = False
+        self.singer_beat_lights_visible = True
         self.singer_music_info_visible = True
         self._background_video_path: Path | None = None
         self._background_video_playing = False
@@ -423,11 +423,15 @@ class ScreenManager(QObject):
         beat_lights_visible: bool,
         music_info_visible: bool,
     ) -> None:
-        """保存歌手屏显示项状态，并立即同步到已打开的窗口。"""
-        self.singer_beat_lights_visible = False
+        """保存歌手屏显示项状态，并立即同步到已打开的窗口。
+
+        拍子灯跟随「显示歌曲信息」：打开歌曲信息时一并显示拍子灯。
+        """
+        del beat_lights_visible
+        self.singer_beat_lights_visible = music_info_visible
         self.singer_music_info_visible = music_info_visible
         if isinstance(self.singer_window, SingerWidget):
-            self.singer_window.set_beat_lights_visible(False)
+            self.singer_window.set_beat_lights_visible(music_info_visible)
             self.singer_window.set_music_info_visible(music_info_visible)
 
     def set_background_video(self, path: Path | None) -> None:

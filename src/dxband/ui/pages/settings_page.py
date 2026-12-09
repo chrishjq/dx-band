@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from dxband.audio.output_device import AudioOutputDevice
 from dxband.constants import TrackKind
 from dxband.creation.model_download import ModelRoleStatus
-from dxband.services.ffmpeg_tools import FFMPEG_DETAIL, FFMPEG_LABEL, FFmpegStatus
+from dxband.services.ffmpeg_tools import FFmpegStatus
 from dxband.ui.page_layout import (
     BUTTON_ROW_SPACING,
     add_page_header,
@@ -46,58 +46,6 @@ from dxband.ui.services.settings_service import (
     MixerSettings,
 )
 from dxband.ui.widgets.audio_bus_panel import AudioBusPanel
-
-
-class ModelRoleRow(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._key = ""
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(8)
-        text_column = QVBoxLayout()
-        text_column.setSpacing(1)
-        self.title_label = QLabel(self)
-        self.title_label.setObjectName("settingsModelTitle")
-        self.detail_label = QLabel(self)
-        self.detail_label.setObjectName("settingsModelDetail")
-        text_column.addWidget(self.title_label)
-        text_column.addWidget(self.detail_label)
-        layout.addLayout(text_column, 1)
-        self.status_label = QLabel(self)
-        self.status_label.setObjectName("settingsModelStatus")
-        self.status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.status_label)
-
-    def set_status(
-        self,
-        status: ModelRoleStatus,
-        busy_key: str | None = None,
-        progress_ratio: float | None = None,
-        *,
-        status_override: str | None = None,
-    ) -> None:
-        self._key = status.key
-        self.title_label.setText(status.label)
-        self.detail_label.setText(status.detail)
-        downloading = busy_key == status.key
-        if downloading:
-            if isinstance(progress_ratio, float):
-                self.status_label.setText(f"{round(progress_ratio * 100)}%")
-            else:
-                self.status_label.setText("下载中")
-            self.status_label.setProperty("state", "busy")
-        elif status.ready:
-            self.status_label.setText("已就绪")
-            self.status_label.setProperty("state", "ready")
-        elif status_override:
-            self.status_label.setText(status_override)
-            self.status_label.setProperty("state", "missing")
-        else:
-            self.status_label.setText("未下载")
-            self.status_label.setProperty("state", "missing")
-        self.status_label.style().unpolish(self.status_label)
-        self.status_label.style().polish(self.status_label)
 
 
 class SettingsPage(QWidget):
@@ -135,7 +83,7 @@ class SettingsPage(QWidget):
         audio_layout.setSpacing(12)
         audio_title = QLabel("通用", audio_panel)
         audio_title.setObjectName("settingsPanelTitle")
-        audio_subtitle = QLabel("语言、歌曲库与声道模式", audio_panel)
+        audio_subtitle = QLabel("语言与歌曲库", audio_panel)
         audio_subtitle.setObjectName("settingsPanelSubtitle")
         audio_layout.addWidget(audio_title)
         audio_layout.addWidget(audio_subtitle)
@@ -167,32 +115,6 @@ class SettingsPage(QWidget):
         library_row.addWidget(self.library_edit, 1)
         library_row.addWidget(choose_button)
         audio_layout.addLayout(library_row)
-        audio_layout.addSpacing(10)
-
-        channel_caption = QLabel("声道模式", audio_panel)
-        channel_caption.setObjectName("settingsFieldLabel")
-        audio_layout.addWidget(channel_caption)
-        channel_row = QHBoxLayout()
-        channel_row.setSpacing(BUTTON_ROW_SPACING)
-        self.mono_mode_button = QPushButton("单声道", audio_panel)
-        self.mono_mode_button.setObjectName("channelModeButton")
-        self.mono_mode_button.setCheckable(True)
-        self.mono_mode_button.setChecked(True)
-        self.mono_mode_button.setToolTip("每轨使用单个音量滑轨")
-        self.stereo_mode_button = QPushButton("立体声", audio_panel)
-        self.stereo_mode_button.setObjectName("channelModeButton")
-        self.stereo_mode_button.setCheckable(True)
-        self.stereo_mode_button.setToolTip("每轨显示左右声道音量滑轨")
-        self._channel_mode_group = QButtonGroup(self)
-        self._channel_mode_group.setExclusive(True)
-        self._channel_mode_group.addButton(self.mono_mode_button)
-        self._channel_mode_group.addButton(self.stereo_mode_button)
-        self.mono_mode_button.toggled.connect(self._channel_mode_toggled)
-        self.stereo_mode_button.toggled.connect(self._channel_mode_toggled)
-        channel_row.addWidget(self.mono_mode_button)
-        channel_row.addWidget(self.stereo_mode_button)
-        channel_row.addStretch(1)
-        audio_layout.addLayout(channel_row)
         audio_layout.addSpacing(14)
 
         self.update_section = QWidget(audio_panel)
@@ -239,15 +161,13 @@ class SettingsPage(QWidget):
         audio_layout.addWidget(self.update_section)
         audio_layout.addSpacing(12)
 
+        # 仅在缺失创建资源时显示；就绪时整块隐藏，详情走底部状态提示。
         self.resources_section = QWidget(audio_panel)
         resources_section_layout = QVBoxLayout(self.resources_section)
         resources_section_layout.setContentsMargins(0, 0, 0, 0)
-        resources_section_layout.setSpacing(11)
-        resources_caption = QLabel("创建所需资源", self.resources_section)
-        resources_caption.setObjectName("settingsFieldLabel")
-        resources_section_layout.addWidget(resources_caption)
+        resources_section_layout.setSpacing(8)
         resources_hint = QLabel(
-            "一键下载并安装缺失的多媒体组件与模型，不显示具体模型名称",
+            "创建歌曲所需的多媒体组件或模型尚未就绪",
             self.resources_section,
         )
         resources_hint.setObjectName("settingsPanelSubtitle")
@@ -259,57 +179,85 @@ class SettingsPage(QWidget):
         self.download_missing_button.clicked.connect(self.missing_resources_download_requested)
         resources_section_layout.addWidget(self.download_missing_button)
         self._ffmpeg_busy = False
+        self._ffmpeg_needs_download = False
         self._has_missing_resources = False
-        self._model_rows: dict[str, ModelRoleRow] = {}
         self._model_busy_key: str | None = None
-        self.model_list = QFrame(self.resources_section)
-        self.model_list.setObjectName("settingsModelList")
-        model_list_layout = QVBoxLayout(self.model_list)
-        model_list_layout.setContentsMargins(8, 8, 8, 8)
-        model_list_layout.setSpacing(4)
-        self.ffmpeg_row = ModelRoleRow(self.model_list)
-        model_list_layout.addWidget(self.ffmpeg_row)
-        resources_section_layout.addWidget(self.model_list, 1)
-        audio_layout.addWidget(self.resources_section, 1)
-        self._audio_bottom_spacer = QWidget(audio_panel)
-        self._audio_bottom_spacer.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
-        )
-        self._audio_bottom_spacer.setVisible(False)
-        audio_layout.addWidget(self._audio_bottom_spacer, 1)
+        self._creation_resources_allowed = True
+        self.resources_section.setVisible(False)
+        audio_layout.addWidget(self.resources_section)
+        audio_layout.addStretch(1)
         workspace.addWidget(audio_panel)
 
-        buses_column = QVBoxLayout()
-        buses_column.setSpacing(10)
+        buses_panel = QFrame(self)
+        buses_panel.setObjectName("settingsBusPanel")
+        buses_layout = QVBoxLayout(buses_panel)
+        buses_layout.setContentsMargins(14, 12, 14, 12)
+        buses_layout.setSpacing(8)
         buses_header = QHBoxLayout()
         buses_header.setSpacing(BUTTON_ROW_SPACING)
-        buses_caption = QLabel("音频路由", self)
+        buses_caption = QLabel("音频设置", buses_panel)
         buses_caption.setObjectName("settingsPanelTitle")
         buses_header.addWidget(buses_caption)
         buses_header.addStretch(1)
-        self.refresh_output_devices_button = QPushButton("刷新设备", self)
+        self.refresh_output_devices_button = QPushButton("刷新设备", buses_panel)
         set_button_icon(self.refresh_output_devices_button, "refresh.svg")
         self.refresh_output_devices_button.setObjectName("settingsCompactButton")
         self.refresh_output_devices_button.setToolTip("重新扫描音频输出设备")
         self.refresh_output_devices_button.clicked.connect(self.refresh_output_devices_requested)
         buses_header.addWidget(self.refresh_output_devices_button)
-        buses_column.addLayout(buses_header)
+        buses_layout.addLayout(buses_header)
+        buses_layout.addSpacing(6)
+
+        channel_caption = QLabel("声道模式", buses_panel)
+        channel_caption.setObjectName("settingsFieldLabel")
+        buses_layout.addWidget(channel_caption)
+        channel_row = QHBoxLayout()
+        channel_row.setSpacing(BUTTON_ROW_SPACING)
+        self.mono_mode_button = QPushButton("单声道", buses_panel)
+        self.mono_mode_button.setObjectName("channelModeButton")
+        self.mono_mode_button.setCheckable(True)
+        self.mono_mode_button.setChecked(True)
+        self.mono_mode_button.setToolTip("每轨使用单个音量滑轨")
+        self.stereo_mode_button = QPushButton("立体声", buses_panel)
+        self.stereo_mode_button.setObjectName("channelModeButton")
+        self.stereo_mode_button.setCheckable(True)
+        self.stereo_mode_button.setToolTip("每轨显示左右声道音量滑轨")
+        self._channel_mode_group = QButtonGroup(self)
+        self._channel_mode_group.setExclusive(True)
+        self._channel_mode_group.addButton(self.mono_mode_button)
+        self._channel_mode_group.addButton(self.stereo_mode_button)
+        self.mono_mode_button.toggled.connect(self._channel_mode_toggled)
+        self.stereo_mode_button.toggled.connect(self._channel_mode_toggled)
+        channel_row.addWidget(self.mono_mode_button)
+        channel_row.addWidget(self.stereo_mode_button)
+        channel_row.addStretch(1)
+        buses_layout.addLayout(channel_row)
+        buses_layout.addSpacing(16)
 
         self.main_bus_panel = AudioBusPanel(
             "主输出",
-            "音箱 / PA：勾选送入主输出的轨道",
-            self,
+            buses_panel,
+            default_device_label="系统默认设备",
+            show_track_routing=False,
+            show_metronome=False,
         )
         self.cue_bus_panel = AudioBusPanel(
             "耳返",
-            "监听耳机：勾选送入耳返的轨道；可不选设备则仅主输出",
-            self,
+            buses_panel,
+            default_device_label="不使用（仅主输出）",
+            show_track_routing=True,
+            show_metronome=True,
+            show_volume=True,
+            show_metronome_volume=True,
+            disable_controls_when_unused=True,
         )
         # 兼容既有测试与保存逻辑：主输出设备下拉即原 output_combo
         self.output_combo = self.main_bus_panel.device_combo
-        buses_column.addWidget(self.main_bus_panel, 1)
-        buses_column.addWidget(self.cue_bus_panel, 1)
-        workspace.addLayout(buses_column, 1)
+        buses_layout.addWidget(self.main_bus_panel)
+        buses_layout.addSpacing(16)
+        buses_layout.addWidget(self.cue_bus_panel)
+        buses_layout.addStretch(1)
+        workspace.addWidget(buses_panel, 1)
 
         display_panel = QFrame(self)
         display_panel.setObjectName("settingsPanel")
@@ -370,7 +318,7 @@ class SettingsPage(QWidget):
         preview_layout.addLayout(preview_header)
         self.background_preview_stack = QStackedWidget(preview_panel)
         self.background_preview_stack.setObjectName("settingsPreviewMonitor")
-        self.background_preview_stack.setFixedSize(280, 158)
+        self.background_preview_stack.setFixedSize(272, 153)
         self.background_preview_placeholder = QLabel("无背景视频", preview_panel)
         self.background_preview_placeholder.setAlignment(
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
@@ -510,7 +458,16 @@ class SettingsPage(QWidget):
         self.channel_mode_changed.emit(self.channel_mode())
 
     def selected_output_device_name(self) -> str | None:
-        selected = self.output_combo.currentData()
+        selected = self.main_bus_panel.selected_device()
+        if selected is None:
+            return None
+        for device in self._output_devices:
+            if device.index == selected:
+                return device.name
+        return None
+
+    def selected_cue_output_device_name(self) -> str | None:
+        selected = self.cue_bus_panel.selected_device()
         if selected is None:
             return None
         for device in self._output_devices:
@@ -524,34 +481,65 @@ class SettingsPage(QWidget):
         selected_device: int | None = None,
         *,
         preferred_name: str | None = None,
+        cue_device: int | None = None,
+        cue_preferred_name: str | None = None,
     ) -> None:
-        """刷新设备列表，并尽量保留刷新前的选择。"""
-        preferred_device = (
-            self.output_combo.currentData()
-            if selected_device is None and self.output_combo.count() > 0
+        """刷新主输出 / 耳返设备列表，并尽量保留刷新前的选择。"""
+        previous_main = (
+            self.main_bus_panel.selected_device()
+            if selected_device is None and self.main_bus_panel.device_combo.count() > 0
             else selected_device
         )
-        if preferred_name is None and preferred_device is not None:
+        previous_cue = (
+            self.cue_bus_panel.selected_device()
+            if cue_device is None and self.cue_bus_panel.device_combo.count() > 0
+            else cue_device
+        )
+        if preferred_name is None and previous_main is not None:
             preferred_name = next(
-                (device.name for device in self._output_devices if device.index == preferred_device),
+                (device.name for device in self._output_devices if device.index == previous_main),
+                None,
+            )
+        if cue_preferred_name is None and previous_cue is not None:
+            cue_preferred_name = next(
+                (device.name for device in self._output_devices if device.index == previous_cue),
                 None,
             )
         self._output_devices = devices
-        self.output_combo.blockSignals(True)
-        self.output_combo.clear()
-        self.output_combo.addItem("系统默认设备", None)
-        selected_index = 0
-        name_match_index = 0
-        for index, device in enumerate(devices, start=1):
-            self.output_combo.addItem(f"{device.name}（{device.channels} 声道）", device.index)
-            if preferred_name is not None and device.name == preferred_name and name_match_index == 0:
-                name_match_index = index
-            elif preferred_name is None and device.index == preferred_device:
-                selected_index = index
-        if preferred_name is not None:
-            selected_index = name_match_index
-        self.output_combo.setCurrentIndex(selected_index)
-        self.output_combo.blockSignals(False)
+        self.main_bus_panel.set_devices(
+            devices,
+            previous_main,
+            preferred_name=preferred_name,
+        )
+        self.cue_bus_panel.set_devices(
+            devices,
+            previous_cue,
+            preferred_name=cue_preferred_name,
+        )
+
+    def set_mixer_routing(self, mixer: MixerSettings) -> None:
+        self.main_bus_panel.set_routing(mixer.main_tracks, metronome=True)
+        self.cue_bus_panel.set_routing(
+            mixer.cue_tracks,
+            metronome=mixer.metronome_to_cue,
+            volume=mixer.cue_volume,
+            metronome_volume=mixer.cue_metronome_volume,
+        )
+
+    def current_mixer_routing(self) -> MixerSettings:
+        """仅采集路由相关字段；其他混音参数由调用方合并既有 MixerSettings。"""
+        return MixerSettings(
+            main_tracks=self.main_bus_panel.selected_tracks(),
+            cue_tracks=self.cue_bus_panel.selected_tracks(),
+            metronome_to_main=True,
+            metronome_to_cue=self.cue_bus_panel.metronome_enabled(),
+            cue_volume=self.cue_bus_panel.volume(),
+            cue_metronome_volume=self.cue_bus_panel.metronome_volume(),
+        )
+
+    def _bus_panel_changed(self) -> None:
+        self._request_save()
+        self.mixer_routing_changed.emit(self.current_mixer_routing())
 
     def set_screen_values(
         self,
@@ -637,9 +625,9 @@ class SettingsPage(QWidget):
         self._update_audience_font_preview()
 
     def set_creation_resources_visible(self, visible: bool) -> None:
-        """Hide the creation-resources block when the installer already seeded them."""
-        self.resources_section.setVisible(visible)
-        self._audio_bottom_spacer.setVisible(not visible)
+        """Allow the missing-resources strip when the install did not seed models."""
+        self._creation_resources_allowed = visible
+        self._refresh_download_missing_button()
 
     def set_ffmpeg_status(
         self,
@@ -650,33 +638,8 @@ class SettingsPage(QWidget):
     ) -> None:
         del blocked  # Kept for call-site compatibility; unified download owns enablement.
         self._ffmpeg_busy = busy
-        detail = FFMPEG_DETAIL
-        status_override: str | None = None
-        if status.ready and status.source == "system":
-            detail = "本机已安装，可直接使用"
-        elif status.ready and status.source == "managed":
-            detail = "已下载到本机应用目录"
-        elif status.ready and status.source == "bundled":
-            detail = "已随安装包提供"
-        elif status.managed_present:
-            detail = "已下载但未生效，下载缺失资源时会自动修复"
-            status_override = "需修复"
-        elif status.download_supported:
-            detail = "转码与探测音频视频"
-        else:
-            detail = "请先自行安装并确保可在终端调用"
-            status_override = "不可用"
-        row_status = ModelRoleStatus(
-            key="ffmpeg",
-            label=FFMPEG_LABEL,
-            detail=detail,
-            ready=status.ready,
-        )
-        self.ffmpeg_row.set_status(
-            row_status,
-            busy_key="ffmpeg" if busy else None,
-            progress_ratio=self._download_progress_ratio if busy else None,
-            status_override=status_override,
+        self._ffmpeg_needs_download = (not status.ready) and (
+            status.download_supported or status.managed_present
         )
         self._refresh_download_missing_button()
 
@@ -691,24 +654,6 @@ class SettingsPage(QWidget):
         if busy_key is None:
             self._download_progress_ratio = None
             self.set_download_progress(None)
-        layout = self.model_list.layout()
-        assert isinstance(layout, QVBoxLayout)
-        known = {status.key for status in statuses}
-        for key, row in list(self._model_rows.items()):
-            if key not in known:
-                layout.removeWidget(row)
-                row.deleteLater()
-                del self._model_rows[key]
-        for status in statuses:
-            existing = self._model_rows.get(status.key)
-            if existing is None:
-                row = ModelRoleRow(self.model_list)
-                self._model_rows[status.key] = row
-                layout.addWidget(row)
-            else:
-                row = existing
-            ratio = self._download_progress_ratio if busy_key == status.key else None
-            row.set_status(status, busy_key, progress_ratio=ratio)
         if has_missing is not None:
             self._has_missing_resources = has_missing
         else:
@@ -717,29 +662,34 @@ class SettingsPage(QWidget):
 
     def set_resources_download_busy(self, busy: bool) -> None:
         if busy:
+            self.resources_section.setVisible(self._creation_resources_allowed)
             self.download_missing_button.setEnabled(False)
             self.download_missing_button.setText("下载中…")
         else:
             self._refresh_download_missing_button()
 
+    def _resources_need_action(self) -> bool:
+        return self._has_missing_resources or self._ffmpeg_needs_download
+
     def _refresh_download_missing_button(self) -> None:
+        if not self._creation_resources_allowed:
+            self.resources_section.setVisible(False)
+            return
         busy = self._ffmpeg_busy or (
             self._model_busy_key is not None and self._model_busy_key != ""
         )
+        needs_action = self._resources_need_action()
+        self.resources_section.setVisible(needs_action or busy)
         if busy:
             self.download_missing_button.setEnabled(False)
             self.download_missing_button.setText("下载中…")
             return
-        if self._has_missing_resources or self._ffmpeg_needs_action():
+        if needs_action:
             self.download_missing_button.setEnabled(True)
             self.download_missing_button.setText("下载缺失资源")
         else:
             self.download_missing_button.setEnabled(False)
             self.download_missing_button.setText("资源已就绪")
-
-    def _ffmpeg_needs_action(self) -> bool:
-        text = self.ffmpeg_row.status_label.text()
-        return text in {"未下载", "需修复", "不可用"}
 
     def set_download_progress(self, ratio: float | None) -> None:
         """Update the bottom download bar. ``None`` hides it; negative means busy."""
@@ -758,29 +708,11 @@ class SettingsPage(QWidget):
         self.download_progress.setValue(percent)
 
     def update_busy_download_progress(self, ratio: float | None) -> None:
-        """Refresh the active row percentage without rebuilding the model list."""
-        if self._ffmpeg_busy:
-            target = self.ffmpeg_row.status_label
-        else:
-            busy_key = self._model_busy_key
-            if not busy_key or busy_key == "ffmpeg":
-                if ratio is None and self.download_progress.maximum() == 0:
-                    return
-                if isinstance(ratio, float) and ratio >= 0:
-                    # Keep the overall bar moving even between item switches.
-                    self.set_download_progress(ratio)
-                return
-            row = self._model_rows.get(busy_key)
-            if row is None:
-                return
-            target = row.status_label
+        """Keep the bottom progress bar moving while a download is in flight."""
+        if ratio is None and self.download_progress.maximum() == 0:
+            return
         if isinstance(ratio, float) and ratio >= 0:
-            target.setText(f"{round(ratio * 100)}%")
-        else:
-            target.setText("下载中")
-        target.setProperty("state", "busy")
-        target.style().unpolish(target)
-        target.style().polish(target)
+            self.set_download_progress(ratio)
 
     def set_update_version(self, version: str) -> None:
         self.update_version_label.setText(f"当前 {version}")
@@ -889,7 +821,7 @@ class SettingsPage(QWidget):
         family = str(
             self.audience_font_combo.currentData(Qt.ItemDataRole.UserRole + 1) or "PingFang SC"
         )
-        font = QFont(family, 32)
+        font = QFont(family, 18)
         font.setWeight(QFont.Weight.DemiBold)
         self.audience_font_preview.setFont(font)
         self.audience_font_preview.raise_()
@@ -945,12 +877,13 @@ class SettingsPage(QWidget):
         )
         value = ApplicationSettings(
             library_root=Path(root_text),
-            audio_output_device=self.output_combo.currentData(),
+            audio_output_device=self.main_bus_panel.selected_device(),
             audience_screen_fingerprint=audience,
             singer_screen_fingerprint=singer,
             audience_offset_ms=audience_offset,
             singer_offset_ms=singer_offset,
             musician_screen_fingerprint=musician,
             musician_offset_ms=musician_offset,
+            cue_audio_output_device=self.cue_bus_panel.selected_device(),
         )
         self.save_requested.emit(value)

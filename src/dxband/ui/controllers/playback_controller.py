@@ -93,6 +93,14 @@ class PlaybackController(QObject):
         if self._mix_channel_mode == "mono":
             self._collapse_gains_to_mono()
         self._mix_volume = mix_settings.master_volume
+        self._mix_main_tracks = frozenset(TrackKind)
+        self._mix_cue_tracks = frozenset(mix_settings.cue_tracks)
+        self._mix_metronome_to_main = True
+        self._mix_metronome_to_cue = mix_settings.metronome_to_cue
+        self._mix_cue_volume = max(0.0, min(1.0, mix_settings.cue_volume))
+        self._mix_cue_metronome_volume = max(
+            0.0, min(1.0, mix_settings.cue_metronome_volume)
+        )
         self._playback_rate = 1.0
         language = settings_service.load_language()
         self.screen_manager = ScreenManager(self, language=language)
@@ -249,6 +257,7 @@ class PlaybackController(QObject):
         self.settings = value
         if self._engine is not None:
             self._engine.output_device = value.audio_output_device
+            self._engine.cue_output_device = value.cue_audio_output_device
         self.screen_manager.set_offsets(value.audience_offset_ms, value.singer_offset_ms)
         self.screen_manager.set_musician_offset(value.musician_offset_ms)
         self.page.set_offsets(
@@ -280,7 +289,9 @@ class PlaybackController(QObject):
         self.apply_metronome_mode("count_in" if enabled else "off")
 
     def apply_singer_display_options(self, beat_lights: bool, music_info: bool) -> None:
-        self._singer_beat_lights_visible = False
+        del beat_lights
+        # 拍子灯跟随「显示歌曲信息」开关。
+        self._singer_beat_lights_visible = music_info
         self._singer_music_info_visible = music_info
         self._apply_and_save_singer_display_options()
 
@@ -426,6 +437,7 @@ class PlaybackController(QObject):
         self._timeline = LyricTimeline(package.lyrics)
         self._engine = StemMixerEngine(
             output_device=self.settings.audio_output_device,
+            cue_output_device=self.settings.cue_audio_output_device,
             parent=self,
         )
         default_mutes = dict(self._mix_muted)
@@ -436,6 +448,14 @@ class PlaybackController(QObject):
             mute_fade_ms=12,
             master_volume=self._mix_volume,
             metronome_gain_db=self._mix_metronome_gain_db,
+        )
+        self._engine.set_bus_routing(
+            main_tracks=self._mix_main_tracks,
+            cue_tracks=self._mix_cue_tracks,
+            metronome_to_main=True,
+            metronome_to_cue=self._mix_metronome_to_cue,
+            cue_volume=self._mix_cue_volume,
+            cue_metronome_volume=self._mix_cue_metronome_volume,
         )
         self._engine.set_playback_rate(self._playback_rate)
         self._sync_beat_prompt()
@@ -641,6 +661,25 @@ class PlaybackController(QObject):
             self._engine.set_master_volume(value)
         self._save_mixer_settings()
 
+    def apply_bus_routing(self, value: MixerSettings) -> None:
+        """更新耳返轨道 / 音量与拍子机路由，并立即写入设置。"""
+        self._mix_main_tracks = frozenset(TrackKind)
+        self._mix_cue_tracks = frozenset(value.cue_tracks)
+        self._mix_metronome_to_main = True
+        self._mix_metronome_to_cue = value.metronome_to_cue
+        self._mix_cue_volume = max(0.0, min(1.0, value.cue_volume))
+        self._mix_cue_metronome_volume = max(0.0, min(1.0, value.cue_metronome_volume))
+        if self._engine is not None:
+            self._engine.set_bus_routing(
+                main_tracks=self._mix_main_tracks,
+                cue_tracks=self._mix_cue_tracks,
+                metronome_to_main=True,
+                metronome_to_cue=self._mix_metronome_to_cue,
+                cue_volume=self._mix_cue_volume,
+                cue_metronome_volume=self._mix_cue_metronome_volume,
+            )
+        self._save_mixer_settings()
+
     def _save_mixer_settings(self) -> None:
         """混音参数一经修改便保存。"""
         try:
@@ -653,6 +692,12 @@ class PlaybackController(QObject):
                     track_gain_db=dict(self._mix_gain_db),
                     channel_mode=self._mix_channel_mode,
                     metronome_gain_db=self._mix_metronome_gain_db,
+                    main_tracks=self._mix_main_tracks,
+                    cue_tracks=self._mix_cue_tracks,
+                    metronome_to_main=True,
+                    metronome_to_cue=self._mix_metronome_to_cue,
+                    cue_volume=self._mix_cue_volume,
+                    cue_metronome_volume=self._mix_cue_metronome_volume,
                 )
             )
         except Exception as exc:
@@ -873,6 +918,9 @@ class PlaybackController(QObject):
                 artist=package.config.artist,
                 original_key=package.config.musical.original_key,
                 bpm=package.config.musical.bpm,
+                beat_times_ms=package.config.musical.beat_times_ms,
+                downbeat_times_ms=package.config.musical.downbeat_times_ms,
+                beats_per_bar=package.config.musical.beats_per_bar,
             )
             if package is not None
             else None

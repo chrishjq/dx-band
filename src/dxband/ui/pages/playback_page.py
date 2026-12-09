@@ -67,6 +67,7 @@ class PlaybackPage(QWidget):
     previous_song_requested = Signal()
     next_song_requested = Signal()
     auto_play_next_changed = Signal(bool)
+    loop_playlist_changed = Signal(bool)
     stop_requested = Signal()
     seek_requested = Signal(int)
     track_mute_requested = Signal(str, bool)
@@ -264,6 +265,9 @@ class PlaybackPage(QWidget):
         self.auto_play_next_check = QCheckBox("自动播放下一首", transport_panel)
         self.auto_play_next_check.setToolTip("当前歌曲自然结束后，自动加载并播放下一首")
         transport.addWidget(self.auto_play_next_check)
+        self.loop_playlist_check = QCheckBox("循环播放", transport_panel)
+        self.loop_playlist_check.setToolTip("播放到列表最后一首后，从第一首重新开始")
+        transport.addWidget(self.loop_playlist_check)
         transport_panel_layout.addLayout(transport)
 
         timeline = QHBoxLayout()
@@ -629,6 +633,7 @@ class PlaybackPage(QWidget):
         self.stop_button.clicked.connect(self.stop_requested)
         self.next_song_button.clicked.connect(self.next_song_requested)
         self.auto_play_next_check.toggled.connect(self.auto_play_next_changed)
+        self.loop_playlist_check.toggled.connect(self.loop_playlist_changed)
         self.playback_bpm_spin.valueChanged.connect(self.playback_bpm_requested)
         self.position_slider.sliderReleased.connect(
             lambda: self.seek_requested.emit(self.position_slider.value())
@@ -762,6 +767,11 @@ class PlaybackPage(QWidget):
         self.auto_play_next_check.blockSignals(True)
         self.auto_play_next_check.setChecked(enabled)
         self.auto_play_next_check.blockSignals(False)
+
+    def set_loop_playlist(self, enabled: bool) -> None:
+        self.loop_playlist_check.blockSignals(True)
+        self.loop_playlist_check.setChecked(enabled)
+        self.loop_playlist_check.blockSignals(False)
 
     def set_background_resources(
         self,
