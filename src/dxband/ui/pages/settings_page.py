@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 DX Band
 # SPDX-License-Identifier: GPL-3.0-only
 
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QHideEvent, QPixmap, QShowEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -25,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from dxband.audio.output_device import AudioOutputDevice
+from dxband.constants import TrackKind
 from dxband.creation.model_download import ModelRoleStatus
 from dxband.services.ffmpeg_tools import FFMPEG_DETAIL, FFMPEG_LABEL, FFmpegStatus
 from dxband.ui.page_layout import (
@@ -37,8 +40,12 @@ from dxband.ui.public_messages import public_message
 from dxband.ui.services.audience_font_library import AudienceFontResource
 from dxband.ui.services.background_video_library import BackgroundVideoResource
 from dxband.ui.services.settings_service import (
+    CHANNEL_MODES,
     ApplicationSettings,
+    ChannelMode,
+    MixerSettings,
 )
+from dxband.ui.widgets.audio_bus_panel import AudioBusPanel
 
 
 class ModelRoleRow(QWidget):
@@ -96,17 +103,19 @@ class ModelRoleRow(QWidget):
 class SettingsPage(QWidget):
     save_requested = Signal(object)
     language_changed = Signal(str)
+    channel_mode_changed = Signal(str)
+    mixer_routing_changed = Signal(object)
     refresh_output_devices_requested = Signal()
     missing_resources_download_requested = Signal()
     check_update_requested = Signal()
-    install_update_requested = Signal()
-    cancel_update_requested = Signal()
+    open_update_link_requested = Signal()
     background_video_upload_requested = Signal(object)
     background_video_delete_requested = Signal(str)
     audience_font_changed = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
+        self._output_devices: tuple[AudioOutputDevice, ...] = ()
         layout = create_page_layout(self)
         add_page_header(
             layout,
@@ -120,13 +129,13 @@ class SettingsPage(QWidget):
 
         audio_panel = QFrame(self)
         audio_panel.setObjectName("settingsPanel")
-        audio_panel.setFixedWidth(350)
+        audio_panel.setFixedWidth(300)
         audio_layout = QVBoxLayout(audio_panel)
         audio_layout.setContentsMargins(17, 16, 17, 17)
         audio_layout.setSpacing(12)
-        audio_title = QLabel("通用与音频", audio_panel)
+        audio_title = QLabel("通用", audio_panel)
         audio_title.setObjectName("settingsPanelTitle")
-        audio_subtitle = QLabel("管理本地歌曲库和监听设备", audio_panel)
+        audio_subtitle = QLabel("语言、歌曲库与声道模式", audio_panel)
         audio_subtitle.setObjectName("settingsPanelSubtitle")
         audio_layout.addWidget(audio_title)
         audio_layout.addWidget(audio_subtitle)
@@ -160,20 +169,30 @@ class SettingsPage(QWidget):
         audio_layout.addLayout(library_row)
         audio_layout.addSpacing(10)
 
-        output_caption = QLabel("音频输出设备", audio_panel)
-        output_caption.setObjectName("settingsFieldLabel")
-        audio_layout.addWidget(output_caption)
-        self.output_combo = QComboBox(audio_panel)
-        output_row = QHBoxLayout()
-        output_row.setSpacing(BUTTON_ROW_SPACING)
-        output_row.addWidget(self.output_combo, 1)
-        self.refresh_output_devices_button = QPushButton("刷新", audio_panel)
-        set_button_icon(self.refresh_output_devices_button, "refresh.svg")
-        self.refresh_output_devices_button.setObjectName("settingsCompactButton")
-        self.refresh_output_devices_button.setToolTip("重新扫描音频输出设备")
-        self.refresh_output_devices_button.clicked.connect(self.refresh_output_devices_requested)
-        output_row.addWidget(self.refresh_output_devices_button)
-        audio_layout.addLayout(output_row)
+        channel_caption = QLabel("声道模式", audio_panel)
+        channel_caption.setObjectName("settingsFieldLabel")
+        audio_layout.addWidget(channel_caption)
+        channel_row = QHBoxLayout()
+        channel_row.setSpacing(BUTTON_ROW_SPACING)
+        self.mono_mode_button = QPushButton("单声道", audio_panel)
+        self.mono_mode_button.setObjectName("channelModeButton")
+        self.mono_mode_button.setCheckable(True)
+        self.mono_mode_button.setChecked(True)
+        self.mono_mode_button.setToolTip("每轨使用单个音量滑轨")
+        self.stereo_mode_button = QPushButton("立体声", audio_panel)
+        self.stereo_mode_button.setObjectName("channelModeButton")
+        self.stereo_mode_button.setCheckable(True)
+        self.stereo_mode_button.setToolTip("每轨显示左右声道音量滑轨")
+        self._channel_mode_group = QButtonGroup(self)
+        self._channel_mode_group.setExclusive(True)
+        self._channel_mode_group.addButton(self.mono_mode_button)
+        self._channel_mode_group.addButton(self.stereo_mode_button)
+        self.mono_mode_button.toggled.connect(self._channel_mode_toggled)
+        self.stereo_mode_button.toggled.connect(self._channel_mode_toggled)
+        channel_row.addWidget(self.mono_mode_button)
+        channel_row.addWidget(self.stereo_mode_button)
+        channel_row.addStretch(1)
+        audio_layout.addLayout(channel_row)
         audio_layout.addSpacing(14)
 
         self.update_section = QWidget(audio_panel)
@@ -191,39 +210,30 @@ class SettingsPage(QWidget):
         update_header.addWidget(self.update_version_label)
         update_section_layout.addLayout(update_header)
         self.update_status_label = QLabel(
-            "仅更新主程序，不影响已安装的模型与歌曲库",
+            "检查到新版本后可获取网盘下载链接；如需帮助可联系客服",
             self.update_section,
         )
         self.update_status_label.setObjectName("settingsPanelSubtitle")
         self.update_status_label.setWordWrap(True)
+        self.update_status_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextBrowserInteraction
+        )
+        self.update_status_label.setOpenExternalLinks(True)
         update_section_layout.addWidget(self.update_status_label)
-        self.update_progress_bar = QProgressBar(self.update_section)
-        self.update_progress_bar.setObjectName("settingsUpdateProgress")
-        self.update_progress_bar.setRange(0, 100)
-        self.update_progress_bar.setValue(0)
-        self.update_progress_bar.setTextVisible(True)
-        self.update_progress_bar.setVisible(False)
-        update_section_layout.addWidget(self.update_progress_bar)
         update_actions = QHBoxLayout()
         update_actions.setSpacing(BUTTON_ROW_SPACING)
         self.check_update_button = QPushButton("检查更新", self.update_section)
         set_button_icon(self.check_update_button, "refresh.svg")
         self.check_update_button.setObjectName("settingsCompactButton")
         self.check_update_button.clicked.connect(self.check_update_requested)
-        self.install_update_button = QPushButton("立即更新", self.update_section)
-        set_button_icon(self.install_update_button, "import.svg")
-        self.install_update_button.setObjectName("settingsCompactButton")
-        self.install_update_button.setProperty("role", "primary")
-        self.install_update_button.setVisible(False)
-        self.install_update_button.clicked.connect(self.install_update_requested)
-        self.cancel_update_button = QPushButton("取消", self.update_section)
-        set_button_icon(self.cancel_update_button, "remove.svg")
-        self.cancel_update_button.setObjectName("settingsCompactButton")
-        self.cancel_update_button.setVisible(False)
-        self.cancel_update_button.clicked.connect(self.cancel_update_requested)
+        self.open_update_link_button = QPushButton("打开下载链接", self.update_section)
+        set_button_icon(self.open_update_link_button, "import.svg")
+        self.open_update_link_button.setObjectName("settingsCompactButton")
+        self.open_update_link_button.setProperty("role", "primary")
+        self.open_update_link_button.setVisible(False)
+        self.open_update_link_button.clicked.connect(self.open_update_link_requested)
         update_actions.addWidget(self.check_update_button)
-        update_actions.addWidget(self.install_update_button)
-        update_actions.addWidget(self.cancel_update_button)
+        update_actions.addWidget(self.open_update_link_button)
         update_actions.addStretch(1)
         update_section_layout.addLayout(update_actions)
         audio_layout.addWidget(self.update_section)
@@ -269,47 +279,71 @@ class SettingsPage(QWidget):
         audio_layout.addWidget(self._audio_bottom_spacer, 1)
         workspace.addWidget(audio_panel)
 
+        buses_column = QVBoxLayout()
+        buses_column.setSpacing(10)
+        buses_header = QHBoxLayout()
+        buses_header.setSpacing(BUTTON_ROW_SPACING)
+        buses_caption = QLabel("音频路由", self)
+        buses_caption.setObjectName("settingsPanelTitle")
+        buses_header.addWidget(buses_caption)
+        buses_header.addStretch(1)
+        self.refresh_output_devices_button = QPushButton("刷新设备", self)
+        set_button_icon(self.refresh_output_devices_button, "refresh.svg")
+        self.refresh_output_devices_button.setObjectName("settingsCompactButton")
+        self.refresh_output_devices_button.setToolTip("重新扫描音频输出设备")
+        self.refresh_output_devices_button.clicked.connect(self.refresh_output_devices_requested)
+        buses_header.addWidget(self.refresh_output_devices_button)
+        buses_column.addLayout(buses_header)
+
+        self.main_bus_panel = AudioBusPanel(
+            "主输出",
+            "音箱 / PA：勾选送入主输出的轨道",
+            self,
+        )
+        self.cue_bus_panel = AudioBusPanel(
+            "耳返",
+            "监听耳机：勾选送入耳返的轨道；可不选设备则仅主输出",
+            self,
+        )
+        # 兼容既有测试与保存逻辑：主输出设备下拉即原 output_combo
+        self.output_combo = self.main_bus_panel.device_combo
+        buses_column.addWidget(self.main_bus_panel, 1)
+        buses_column.addWidget(self.cue_bus_panel, 1)
+        workspace.addLayout(buses_column, 1)
+
         display_panel = QFrame(self)
         display_panel.setObjectName("settingsPanel")
+        display_panel.setFixedWidth(320)
         display_layout = QVBoxLayout(display_panel)
-        display_layout.setContentsMargins(17, 16, 17, 14)
-        display_layout.setSpacing(11)
-        display_heading = QVBoxLayout()
-        display_heading.setSpacing(2)
+        display_layout.setContentsMargins(14, 12, 14, 12)
+        display_layout.setSpacing(8)
         display_title = QLabel("观众屏视觉", display_panel)
         display_title.setObjectName("settingsPanelTitle")
-        display_subtitle = QLabel("管理背景素材并预览观众屏字幕字体", display_panel)
+        display_subtitle = QLabel("字幕字体与背景素材", display_panel)
         display_subtitle.setObjectName("settingsPanelSubtitle")
-        display_heading.addWidget(display_title)
-        display_heading.addWidget(display_subtitle)
-        display_layout.addLayout(display_heading)
+        display_layout.addWidget(display_title)
+        display_layout.addWidget(display_subtitle)
 
-        resource_browser = QHBoxLayout()
-        resource_browser.setSpacing(10)
-        resource_panel = QFrame(display_panel)
-        resource_panel.setObjectName("settingsResourcePane")
-        resource_layout = QVBoxLayout(resource_panel)
-        resource_layout.setContentsMargins(11, 10, 11, 10)
-        resource_layout.setSpacing(8)
-        font_caption = QLabel("字幕字体", resource_panel)
+        font_caption = QLabel("字幕", display_panel)
         font_caption.setObjectName("settingsFieldLabel")
-        resource_layout.addWidget(font_caption)
-        self.audience_font_combo = QComboBox(resource_panel)
-        resource_layout.addWidget(self.audience_font_combo)
-        resource_layout.addSpacing(6)
-        resource_title = QLabel("背景资源", resource_panel)
-        resource_title.setObjectName("settingsBrowserTitle")
-        resource_layout.addWidget(resource_title)
-        self.background_resource_list = QListWidget(resource_panel)
+        display_layout.addWidget(font_caption)
+        self.audience_font_combo = QComboBox(display_panel)
+        display_layout.addWidget(self.audience_font_combo)
+
+        resource_title = QLabel("背景", display_panel)
+        resource_title.setObjectName("settingsFieldLabel")
+        display_layout.addWidget(resource_title)
+        self.background_resource_list = QListWidget(display_panel)
         self.background_resource_list.setObjectName("backgroundResourceList")
-        self.background_resource_list.setMinimumSize(215, 190)
-        resource_layout.addWidget(self.background_resource_list, 1)
+        self.background_resource_list.setMinimumHeight(120)
+        self.background_resource_list.setMaximumHeight(160)
+        display_layout.addWidget(self.background_resource_list)
         resource_actions = QHBoxLayout()
         resource_actions.setSpacing(BUTTON_ROW_SPACING)
-        self.upload_background_button = QPushButton("添加", resource_panel)
+        self.upload_background_button = QPushButton("添加", display_panel)
         set_button_icon(self.upload_background_button, "upload.svg")
         self.upload_background_button.setObjectName("settingsCompactButton")
-        self.delete_background_button = QPushButton("移除", resource_panel)
+        self.delete_background_button = QPushButton("移除", display_panel)
         set_button_icon(self.delete_background_button, "delete.svg")
         self.delete_background_button.setObjectName("settingsCompactButton")
         self.delete_background_button.setProperty("role", "danger")
@@ -317,17 +351,16 @@ class SettingsPage(QWidget):
         resource_actions.addWidget(self.upload_background_button)
         resource_actions.addWidget(self.delete_background_button)
         resource_actions.addStretch(1)
-        resource_layout.addLayout(resource_actions)
-        resource_browser.addWidget(resource_panel, 2)
+        display_layout.addLayout(resource_actions)
 
         preview_panel = QFrame(display_panel)
         preview_panel.setObjectName("settingsPreviewPane")
         self._background_preview_panel = preview_panel
         preview_layout = QVBoxLayout(preview_panel)
-        preview_layout.setContentsMargins(12, 10, 12, 11)
-        preview_layout.setSpacing(8)
+        preview_layout.setContentsMargins(8, 8, 8, 8)
+        preview_layout.setSpacing(4)
         preview_header = QHBoxLayout()
-        preview_title = QLabel("画面监看", preview_panel)
+        preview_title = QLabel("监看", preview_panel)
         preview_title.setObjectName("settingsBrowserTitle")
         preview_ratio = QLabel("16:9", preview_panel)
         preview_ratio.setObjectName("settingsBrowserMeta")
@@ -337,12 +370,12 @@ class SettingsPage(QWidget):
         preview_layout.addLayout(preview_header)
         self.background_preview_stack = QStackedWidget(preview_panel)
         self.background_preview_stack.setObjectName("settingsPreviewMonitor")
-        self.background_preview_stack.setFixedSize(512, 288)
+        self.background_preview_stack.setFixedSize(280, 158)
         self.background_preview_placeholder = QLabel("无背景视频", preview_panel)
         self.background_preview_placeholder.setAlignment(
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
-        self.background_preview_placeholder.setContentsMargins(10, 8, 10, 8)
+        self.background_preview_placeholder.setContentsMargins(8, 6, 8, 6)
         self.background_preview_placeholder.setStyleSheet(
             "background: qlineargradient("
             "x1: 0, y1: 0, x2: 1, y2: 1,"
@@ -360,11 +393,11 @@ class SettingsPage(QWidget):
         self.audience_font_preview.setGeometry(self.background_preview_stack.rect())
         self.audience_font_preview.setStyleSheet(
             "background: transparent; border: none; color: #ffffff;"
-            "font-size: 32pt; font-weight: 600;"
+            "font-size: 18pt; font-weight: 600;"
         )
         preview_shadow = QGraphicsDropShadowEffect(self.audience_font_preview)
         preview_shadow.setBlurRadius(8)
-        preview_shadow.setOffset(3, 4)
+        preview_shadow.setOffset(2, 3)
         preview_shadow.setColor(QColor(0, 0, 0, 210))
         self.audience_font_preview.setGraphicsEffect(preview_shadow)
         self.audience_font_preview.raise_()
@@ -373,13 +406,7 @@ class SettingsPage(QWidget):
             0,
             Qt.AlignmentFlag.AlignCenter,
         )
-        preview_detail = QLabel("视频按窗口尺寸拉伸铺满 · 字幕位置按歌曲随机", preview_panel)
-        preview_detail.setObjectName("settingsPreviewDetail")
-        preview_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview_layout.addWidget(preview_detail)
-        preview_layout.addStretch(1)
-        resource_browser.addWidget(preview_panel, 3)
-        display_layout.addLayout(resource_browser, 1)
+        display_layout.addWidget(preview_panel)
 
         self._preview_audio_output = QAudioOutput(self)
         self._preview_audio_output.setMuted(True)
@@ -392,17 +419,19 @@ class SettingsPage(QWidget):
         self._preview_player.errorOccurred.connect(self._preview_failed)
         self._preview_path: Path | None = None
         hint = QLabel(
-            "支持 MP4、MOV、M4V、WebM · 上传后自动优化为最高 1080p/15 FPS · 系统预设不可删除",
+            "MP4 / MOV / M4V / WebM · 上传后优化为最高 1080p/15 FPS",
             display_panel,
         )
         hint.setObjectName("settingsFooterHint")
         hint.setWordWrap(True)
         display_layout.addWidget(hint)
-        workspace.addWidget(display_panel, 1)
+        display_layout.addStretch(1)
+        workspace.addWidget(display_panel)
         layout.addLayout(workspace, 1)
 
         self.library_edit.editingFinished.connect(self._request_save)
-        self.output_combo.currentIndexChanged.connect(self._request_save)
+        self.main_bus_panel.changed.connect(self._bus_panel_changed)
+        self.cue_bus_panel.changed.connect(self._bus_panel_changed)
         self.audience_font_combo.currentIndexChanged.connect(self._audience_font_changed)
         self.background_resource_list.currentItemChanged.connect(
             self._background_resource_selection_changed
@@ -430,8 +459,8 @@ class SettingsPage(QWidget):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self._background_preview_panel and event.type() == QEvent.Type.Resize:
-            available_width = max(240, self._background_preview_panel.width() - 24)
-            width = min(640, available_width)
+            available_width = max(160, self._background_preview_panel.width() - 16)
+            width = min(280, available_width)
             height = round(width * 9 / 16)
             if self.background_preview_stack.size() != QSize(width, height):
                 self.background_preview_stack.setFixedSize(width, height)
@@ -444,7 +473,11 @@ class SettingsPage(QWidget):
         devices: tuple[AudioOutputDevice, ...],
     ) -> None:
         self.library_edit.setText(str(settings.library_root))
-        self.set_output_devices(devices, settings.audio_output_device)
+        self.set_output_devices(
+            devices,
+            settings.audio_output_device,
+            cue_device=settings.cue_audio_output_device,
+        )
         self._screen_values = (
             settings.audience_screen_fingerprint,
             settings.singer_screen_fingerprint,
@@ -459,10 +492,38 @@ class SettingsPage(QWidget):
         self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(language)))
         self.language_combo.blockSignals(False)
 
+    def set_channel_mode(self, mode: ChannelMode | str) -> None:
+        typed: ChannelMode = mode if mode in CHANNEL_MODES else "mono"
+        self.mono_mode_button.blockSignals(True)
+        self.stereo_mode_button.blockSignals(True)
+        self.mono_mode_button.setChecked(typed == "mono")
+        self.stereo_mode_button.setChecked(typed == "stereo")
+        self.mono_mode_button.blockSignals(False)
+        self.stereo_mode_button.blockSignals(False)
+
+    def channel_mode(self) -> ChannelMode:
+        return "stereo" if self.stereo_mode_button.isChecked() else "mono"
+
+    def _channel_mode_toggled(self, checked: bool) -> None:
+        if not checked:
+            return
+        self.channel_mode_changed.emit(self.channel_mode())
+
+    def selected_output_device_name(self) -> str | None:
+        selected = self.output_combo.currentData()
+        if selected is None:
+            return None
+        for device in self._output_devices:
+            if device.index == selected:
+                return device.name
+        return None
+
     def set_output_devices(
         self,
         devices: tuple[AudioOutputDevice, ...],
         selected_device: int | None = None,
+        *,
+        preferred_name: str | None = None,
     ) -> None:
         """刷新设备列表，并尽量保留刷新前的选择。"""
         preferred_device = (
@@ -470,14 +531,25 @@ class SettingsPage(QWidget):
             if selected_device is None and self.output_combo.count() > 0
             else selected_device
         )
+        if preferred_name is None and preferred_device is not None:
+            preferred_name = next(
+                (device.name for device in self._output_devices if device.index == preferred_device),
+                None,
+            )
+        self._output_devices = devices
         self.output_combo.blockSignals(True)
         self.output_combo.clear()
         self.output_combo.addItem("系统默认设备", None)
         selected_index = 0
+        name_match_index = 0
         for index, device in enumerate(devices, start=1):
             self.output_combo.addItem(f"{device.name}（{device.channels} 声道）", device.index)
-            if device.index == preferred_device:
+            if preferred_name is not None and device.name == preferred_name and name_match_index == 0:
+                name_match_index = index
+            elif preferred_name is None and device.index == preferred_device:
                 selected_index = index
+        if preferred_name is not None:
+            selected_index = name_match_index
         self.output_combo.setCurrentIndex(selected_index)
         self.output_combo.blockSignals(False)
 
@@ -713,81 +785,47 @@ class SettingsPage(QWidget):
     def set_update_version(self, version: str) -> None:
         self.update_version_label.setText(f"当前 {version}")
 
-    def set_update_idle(self, message: str = "仅更新主程序，不影响已安装的模型与歌曲库") -> None:
+    def set_update_idle(
+        self, message: str = "检查到新版本后可获取网盘下载链接；如需帮助可联系客服"
+    ) -> None:
+        self.update_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.update_status_label.setText(message)
-        self.update_progress_bar.setVisible(False)
         self.check_update_button.setEnabled(True)
         self.check_update_button.setVisible(True)
-        self.install_update_button.setVisible(False)
-        self.install_update_button.setEnabled(True)
-        self.cancel_update_button.setVisible(False)
+        self.open_update_link_button.setVisible(False)
 
     def set_update_checking(self) -> None:
+        self.update_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.update_status_label.setText("正在检查新版本…")
-        self.update_progress_bar.setVisible(False)
         self.check_update_button.setEnabled(False)
-        self.install_update_button.setVisible(False)
-        self.cancel_update_button.setVisible(False)
+        self.open_update_link_button.setVisible(False)
 
     def set_update_available(
         self,
         version: str,
-        size_text: str = "",
+        cloud_drive_url: str,
         release_notes: str = "",
-        *,
-        can_install: bool = True,
     ) -> None:
-        summary = f"发现新版本 {version}"
-        if size_text:
-            summary = f"{summary}（约 {size_text}）"
-        if release_notes:
-            summary = f"{summary}\n{release_notes}"
-        if not can_install:
-            summary = f"{summary}\n当前为源码运行环境，仅正式安装包支持自动更新"
-        self.update_status_label.setText(summary)
-        self.update_progress_bar.setVisible(False)
+        lines = [f"发现新版本 {escape(version)}"]
+        notes = release_notes.strip()
+        if notes:
+            lines.append(escape(notes).replace("\n", "<br>"))
+        safe_url = escape(cloud_drive_url, quote=True)
+        lines.append(f'下载地址：<a href="{safe_url}">{escape(cloud_drive_url)}</a>')
+        lines.append("如需帮助可联系客服")
+        self.update_status_label.setTextFormat(Qt.TextFormat.RichText)
+        self.update_status_label.setText("<br>".join(lines))
         self.check_update_button.setEnabled(True)
         self.check_update_button.setVisible(True)
-        self.install_update_button.setVisible(True)
-        self.install_update_button.setEnabled(can_install)
-        self.cancel_update_button.setVisible(False)
+        self.open_update_link_button.setVisible(True)
+        self.open_update_link_button.setEnabled(bool(cloud_drive_url.strip()))
 
-    def set_update_downloading(self, received: int, total: int | None) -> None:
-        self.check_update_button.setEnabled(False)
-        self.install_update_button.setVisible(False)
-        self.cancel_update_button.setVisible(True)
-        self.cancel_update_button.setEnabled(True)
-        self.update_progress_bar.setVisible(True)
-        if total and total > 0:
-            percent = max(0, min(100, round(received * 100 / total)))
-            self.update_progress_bar.setRange(0, 100)
-            self.update_progress_bar.setValue(percent)
-            received_mb = received / (1024 * 1024)
-            total_mb = total / (1024 * 1024)
-            self.update_status_label.setText(
-                f"正在下载主程序更新… {received_mb:.0f} / {total_mb:.0f} MB"
-            )
-        else:
-            self.update_progress_bar.setRange(0, 0)
-            received_mb = received / (1024 * 1024)
-            self.update_status_label.setText(f"正在下载主程序更新… {received_mb:.0f} MB")
-
-    def set_update_applying(self, message: str = "正在校验并准备重启更新…") -> None:
-        self.check_update_button.setEnabled(False)
-        self.install_update_button.setVisible(False)
-        self.cancel_update_button.setVisible(False)
-        self.update_progress_bar.setVisible(True)
-        self.update_progress_bar.setRange(0, 0)
+    def set_update_error(self, message: str) -> None:
+        self.update_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.update_status_label.setText(message)
-
-    def set_update_error(self, message: str, *, can_retry_install: bool = False) -> None:
-        self.update_status_label.setText(message)
-        self.update_progress_bar.setVisible(False)
         self.check_update_button.setEnabled(True)
         self.check_update_button.setVisible(True)
-        self.install_update_button.setVisible(can_retry_install)
-        self.install_update_button.setEnabled(can_retry_install)
-        self.cancel_update_button.setVisible(False)
+        self.open_update_link_button.setVisible(False)
 
     def show_status(self, message: str, *, trusted: bool = False) -> None:
         text = message if trusted else public_message(message, "设置操作失败，请重试")

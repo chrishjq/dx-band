@@ -50,15 +50,16 @@ class TrackMuteButton(QAbstractButton):
         self._icon_cache: dict[str, QImage] = {}
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setMinimumSize(108, 40)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setMinimumSize(96, 32)
+        self.setMaximumHeight(36)
         self.setObjectName("trackMuteButton")
         self.setProperty("track", track.value)
         self.setAccessibleName(f"{label}轨道静音开关")
         self.setToolTip(f"点击切换{label}轨道；彩色为启用，灰色为静音")
 
     def sizeHint(self) -> QSize:
-        return QSize(118, 40)
+        return QSize(104, 34)
 
     def paintEvent(self, _event: QPaintEvent) -> None:
         painter = QPainter(self)

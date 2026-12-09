@@ -17,10 +17,11 @@ import pytest
 from dxband.services import app_updater
 
 
-def test_parse_update_manifest_detects_newer_version_and_resolves_url() -> None:
+def test_parse_update_manifest_detects_newer_version_and_cloud_drive_url() -> None:
     payload = {
         "version": "2026.12.5.1",
         "release_notes": "优化性能",
+        "cloud_drive_url": "https://pan.example.com/s/abc",
         "platforms": {
             "macos-arm64": {
                 "url": "DX-Band-2026.12.5.1-macos-arm64-app.zip",
@@ -39,6 +40,8 @@ def test_parse_update_manifest_detects_newer_version_and_resolves_url() -> None:
     assert result.update is not None
     assert result.update.version == "2026.12.5.1"
     assert result.update.release_notes == "优化性能"
+    assert result.update.cloud_drive_url == "https://pan.example.com/s/abc"
+    assert result.update.artifact is not None
     assert (
         result.update.artifact.url
         == "http://106.55.161.238/dxband-updates/DX-Band-2026.12.5.1-macos-arm64-app.zip"
@@ -47,16 +50,43 @@ def test_parse_update_manifest_detects_newer_version_and_resolves_url() -> None:
     assert result.update.artifact.size == 700_000_000
 
 
-def test_parse_update_manifest_ignores_same_or_older_version() -> None:
+def test_parse_update_manifest_accepts_cloud_drive_only() -> None:
     payload = {
-        "version": "2026.11.30.1",
+        "version": "2026.12.5.1",
+        "cloud_drive_url": "https://pan.example.com/s/xyz",
+        "release_notes": "网盘更新",
+    }
+    result = app_updater.parse_update_manifest(
+        payload,
+        current_version="2026.11.30.1",
+        platform="macos-arm64",
+    )
+    assert result.update_available is True
+    assert result.update is not None
+    assert result.update.cloud_drive_url == "https://pan.example.com/s/xyz"
+    assert result.update.artifact is None
+
+
+def test_parse_update_manifest_requires_cloud_drive_url() -> None:
+    payload = {
+        "version": "2026.12.5.1",
         "platforms": {
             "macos-arm64": {
                 "url": "https://example.com/app.zip",
                 "sha256": "abc",
-                "size": 100,
             }
         },
+    }
+    with pytest.raises(app_updater.UpdateError, match="cloud_drive_url"):
+        app_updater.parse_update_manifest(
+            payload, current_version="2026.11.30.1", platform="macos-arm64"
+        )
+
+
+def test_parse_update_manifest_ignores_same_or_older_version() -> None:
+    payload = {
+        "version": "2026.11.30.1",
+        "cloud_drive_url": "https://pan.example.com/s/abc",
     }
     same = app_updater.parse_update_manifest(
         payload, current_version="2026.11.30.1", platform="macos-arm64"
@@ -68,22 +98,6 @@ def test_parse_update_manifest_ignores_same_or_older_version() -> None:
         payload, current_version="2026.12.1.1", platform="macos-arm64"
     )
     assert older.update_available is False
-
-
-def test_parse_update_manifest_ignores_unlisted_platform() -> None:
-    payload = {
-        "version": "2026.12.5.1",
-        "platforms": {
-            "windows-x64": {
-                "url": "https://example.com/win.zip",
-                "sha256": "abc",
-            }
-        },
-    }
-    result = app_updater.parse_update_manifest(
-        payload, current_version="2026.11.30.1", platform="macos-arm64"
-    )
-    assert result.update_available is False
 
 
 class _FakeHTTPResponse:
@@ -111,6 +125,7 @@ def test_download_update_verifies_sha256_and_skips_cached(
         version="2026.12.5.1",
         release_notes="",
         platform="macos-arm64",
+        cloud_drive_url="https://pan.example.com/s/abc",
         artifact=app_updater.UpdateArtifact(
             url="http://106.55.161.238/dxband-updates/DX-Band-2026.12.5.1-macos-arm64-app.zip",
             sha256=digest,
@@ -156,6 +171,7 @@ def test_download_update_resumes_partial_file(
         version="2026.12.5.1",
         release_notes="",
         platform="macos-arm64",
+        cloud_drive_url="https://pan.example.com/s/abc",
         artifact=app_updater.UpdateArtifact(
             url=f"http://106.55.161.238/dxband-updates/{filename}",
             sha256=digest,
@@ -183,6 +199,7 @@ def test_download_update_rejects_bad_sha256(
         version="2026.12.5.1",
         release_notes="",
         platform="macos-arm64",
+        cloud_drive_url="https://pan.example.com/s/abc",
         artifact=app_updater.UpdateArtifact(
             url="http://106.55.161.238/dxband-updates/app.zip",
             sha256="0" * 64,
@@ -209,6 +226,7 @@ def test_download_update_supports_cancellation(
         version="2026.12.5.1",
         release_notes="",
         platform="macos-arm64",
+        cloud_drive_url="https://pan.example.com/s/abc",
         artifact=app_updater.UpdateArtifact(
             url="http://106.55.161.238/dxband-updates/app.zip",
             sha256="0" * 64,
@@ -362,6 +380,7 @@ def test_generate_update_manifest_merges_platforms_for_same_version(tmp_path: Pa
         artifact=mac_zip,
         base_url="http://106.55.161.238/dxband-updates",
         release_notes="修复若干问题",
+        cloud_drive_url="https://pan.example.com/s/abc",
     )
     generate_update_manifest.build_manifest(
         manifest_path=manifest,
@@ -374,6 +393,30 @@ def test_generate_update_manifest_merges_platforms_for_same_version(tmp_path: Pa
     loaded = json.loads(manifest.read_text(encoding="utf-8"))
     assert loaded["version"] == "2026.12.5.1"
     assert loaded["release_notes"] == "修复若干问题"
+    assert loaded["cloud_drive_url"] == "https://pan.example.com/s/abc"
     assert set(loaded["platforms"].keys()) == {"macos-arm64", "windows-x64"}
     assert loaded["platforms"]["macos-arm64"]["size"] == len(b"mac-bytes")
     assert loaded["platforms"]["windows-x64"]["size"] == len(b"win-bytes")
+
+
+def test_generate_update_manifest_cloud_drive_only(tmp_path: Path) -> None:
+    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    try:
+        import generate_update_manifest
+    finally:
+        sys.path.remove(str(scripts_dir))
+
+    manifest = tmp_path / "latest.json"
+    generate_update_manifest.build_manifest(
+        manifest_path=manifest,
+        version="2026.12.9.1",
+        release_notes="仅网盘分发",
+        cloud_drive_url="https://pan.example.com/s/only",
+    )
+    loaded = json.loads(manifest.read_text(encoding="utf-8"))
+    assert loaded == {
+        "version": "2026.12.9.1",
+        "release_notes": "仅网盘分发",
+        "cloud_drive_url": "https://pan.example.com/s/only",
+    }

@@ -69,16 +69,23 @@ class StemMixerEngine(QObject):
         self._master_gain = 0.85
         self._mute_fade_ms = 12
         self._muted = {track: False for track in TrackKind}
-        self._base_gains = {track: 1.0 for track in TrackKind}
-        self._ramps = {track: GainRamp(block_size_frames, initial_gain=1.0) for track in TrackKind}
+        self._base_gains = {track: (1.0, 1.0) for track in TrackKind}
+        self._ramps = {
+            track: (
+                GainRamp(block_size_frames, initial_gain=1.0),
+                GainRamp(block_size_frames, initial_gain=1.0),
+            )
+            for track in TrackKind
+        }
         self._mix_buffer = np.zeros((block_size_frames, 2), dtype=np.float32)
         self._track_buffer = np.zeros((block_size_frames, 2), dtype=np.float32)
         self._mono_buffer = np.zeros(block_size_frames, dtype=np.float32)
         self._gain_buffer = {
-            track: np.ones(block_size_frames, dtype=np.float32) for track in TrackKind
+            track: np.ones((block_size_frames, 2), dtype=np.float32) for track in TrackKind
         }
         self._guide_enabled = False
         self._metronome_mode: Literal["off", "count_in", "full"] = "off"
+        self._metronome_gains = (1.0, 1.0)
         self._count_in_beat_frames = np.empty(0, dtype=np.int64)
         self._count_in_downbeat_frames = np.empty(0, dtype=np.int64)
         self._song_beat_frames = np.empty(0, dtype=np.int64)
@@ -106,9 +113,10 @@ class StemMixerEngine(QObject):
         self,
         pcm: PcmSongData,
         default_muted: dict[TrackKind, bool] | None = None,
-        gain_db: dict[TrackKind, float] | None = None,
+        gain_db: dict[TrackKind, float | tuple[float, float]] | None = None,
         mute_fade_ms: int = 12,
         master_volume: float = 0.85,
+        metronome_gain_db: float | tuple[float, float] = 0.0,
     ) -> None:
         self.close_stream()
         with self._lock:
@@ -125,6 +133,11 @@ class StemMixerEngine(QObject):
             self._song_downbeat_frames = np.empty(0, dtype=np.int64)
             self._mute_fade_ms = max(5, min(20, mute_fade_ms))
             self._master_gain = max(0.0, min(1.0, master_volume))
+            left_click_db, right_click_db = self._normalize_channel_gains_db(metronome_gain_db)
+            self._metronome_gains = (
+                math.pow(10.0, left_click_db / 20.0),
+                math.pow(10.0, right_click_db / 20.0),
+            )
             with self._clock_lock:
                 self._clock = AudioMasterClock(sample_rate_hz=pcm.sample_rate_hz)
                 self._clock.set_playback_rate(self._playback_rate)
@@ -133,11 +146,17 @@ class StemMixerEngine(QObject):
             self._last_logged_underflow_count = 0
             for track in TrackKind:
                 muted = (default_muted or {}).get(track, False)
-                gain = math.pow(10.0, (gain_db or {}).get(track, 0.0) / 20.0)
+                left_db, right_db = self._normalize_channel_gains_db((gain_db or {}).get(track, 0.0))
+                left = math.pow(10.0, left_db / 20.0)
+                right = math.pow(10.0, right_db / 20.0)
                 self._muted[track] = muted
-                self._base_gains[track] = gain
-                initial = 0.0 if muted else gain
-                self._ramps[track] = GainRamp(self.block_size_frames, initial_gain=initial)
+                self._base_gains[track] = (left, right)
+                initial_left = 0.0 if muted else left
+                initial_right = 0.0 if muted else right
+                self._ramps[track] = (
+                    GainRamp(self.block_size_frames, initial_gain=initial_left),
+                    GainRamp(self.block_size_frames, initial_gain=initial_right),
+                )
         self.duration_changed.emit(pcm.duration_ms)
         self.state_changed.emit(self._state)
 
@@ -246,6 +265,23 @@ class StemMixerEngine(QObject):
         with self._lock:
             self._master_gain = max(0.0, min(1.0, value))
 
+    def set_metronome_gain_db(
+        self,
+        value_db: float,
+        *,
+        channel: Literal["left", "right"] | None = None,
+    ) -> None:
+        with self._lock:
+            gain = math.pow(10.0, max(-96.0, min(24.0, value_db)) / 20.0)
+            left, right = self._metronome_gains
+            if channel is None:
+                left = right = gain
+            elif channel == "left":
+                left = gain
+            else:
+                right = gain
+            self._metronome_gains = (left, right)
+
     def set_playback_rate(self, value: float) -> None:
         if not math.isfinite(value) or not 0.2 <= value <= 2.0:
             raise ValueError(f"不支持的播放速度：{value:g}x")
@@ -263,21 +299,54 @@ class StemMixerEngine(QObject):
         with self._lock:
             return self._playback_rate
 
-    def set_track_gain_db(self, track: TrackKind, value_db: float) -> None:
+    def set_track_gain_db(
+        self,
+        track: TrackKind,
+        value_db: float,
+        *,
+        channel: Literal["left", "right"] | None = None,
+    ) -> None:
         with self._lock:
             gain = math.pow(10.0, max(-96.0, min(24.0, value_db)) / 20.0)
-            self._base_gains[track] = gain
-            target = 0.0 if self._muted[track] else gain
-            self._ramps[track].set_target(target, self._fade_frames_locked())
+            left, right = self._base_gains[track]
+            if channel is None:
+                left = right = gain
+            elif channel == "left":
+                left = gain
+            else:
+                right = gain
+            self._base_gains[track] = (left, right)
+            fade = self._fade_frames_locked()
+            if self._muted[track]:
+                self._ramps[track][0].set_target(0.0, fade)
+                self._ramps[track][1].set_target(0.0, fade)
+            else:
+                self._ramps[track][0].set_target(left, fade)
+                self._ramps[track][1].set_target(right, fade)
 
     def set_track_muted(self, track: TrackKind, muted: bool) -> None:
         with self._lock:
             if self._muted[track] == muted:
                 return
             self._muted[track] = muted
-            target = 0.0 if muted else self._base_gains[track]
-            self._ramps[track].set_target(target, self._fade_frames_locked())
+            left, right = self._base_gains[track]
+            fade = self._fade_frames_locked()
+            self._ramps[track][0].set_target(0.0 if muted else left, fade)
+            self._ramps[track][1].set_target(0.0 if muted else right, fade)
         self.track_mute_changed.emit(track.value, muted)
+
+    @staticmethod
+    def _normalize_channel_gains_db(
+        value: float | tuple[float, float],
+    ) -> tuple[float, float]:
+        if isinstance(value, tuple):
+            left_db, right_db = value
+        else:
+            left_db = right_db = value
+        return (
+            max(-96.0, min(24.0, float(left_db))),
+            max(-96.0, min(24.0, float(right_db))),
+        )
 
     def set_guide_beats(
         self,
@@ -493,6 +562,12 @@ class StemMixerEngine(QObject):
         if stream is not None:
             self._dispose_stream(stream)
 
+    def release_for_device_rescan(self) -> None:
+        """Pause playback and close streams so PortAudio can re-enumerate devices."""
+        self.pause()
+        self.close_stream()
+        self._dispose_retired_streams()
+
     def close(self) -> None:
         self._publish_timer.stop()
         self.close_stream()
@@ -618,11 +693,12 @@ class StemMixerEngine(QObject):
         music_mix = mix[music_offset : music_offset + music_frames]
         for track, source in self._pcm.tracks.items():
             gain = self._gain_buffer[track][:music_frames]
-            self._ramps[track].render_into(gain, music_frames)
+            self._ramps[track][0].render_into(gain[:, 0], music_frames)
+            self._ramps[track][1].render_into(gain[:, 1], music_frames)
             track_buffer = self._track_buffer[:music_frames]
             np.multiply(
                 source[source_start : source_start + music_frames],
-                gain[:, np.newaxis],
+                gain,
                 out=track_buffer,
             )
             np.add(music_mix, track_buffer, out=music_mix)
@@ -653,12 +729,13 @@ class StemMixerEngine(QObject):
         music_mix = mix[music_offset:]
         for track, source in self._pcm.tracks.items():
             gain = self._gain_buffer[track][:music_frames]
-            self._ramps[track].render_into(gain, music_frames)
+            self._ramps[track][0].render_into(gain[:, 0], music_frames)
+            self._ramps[track][1].render_into(gain[:, 1], music_frames)
             track_buffer = self._track_buffer[:music_frames]
             np.subtract(source[right], source[left], out=track_buffer)
             np.multiply(track_buffer, fraction, out=track_buffer)
             np.add(track_buffer, source[left], out=track_buffer)
-            np.multiply(track_buffer, gain[:, np.newaxis], out=track_buffer)
+            np.multiply(track_buffer, gain, out=track_buffer)
             np.add(music_mix, track_buffer, out=music_mix)
         np.multiply(music_mix, self._master_gain, out=music_mix)
 
@@ -731,9 +808,10 @@ class StemMixerEngine(QObject):
                 continue
             target_end = target_start + sample_count
             source_end = source_start + sample_count
-            mix[target_start:target_end] += (
-                click[source_start:source_end, np.newaxis] * self._master_gain
-            )
+            scaled = click[source_start:source_end] * self._master_gain
+            left_gain, right_gain = self._metronome_gains
+            mix[target_start:target_end, 0] += scaled * left_gain
+            mix[target_start:target_end, 1] += scaled * right_gain
 
     @staticmethod
     def _create_beat_click(

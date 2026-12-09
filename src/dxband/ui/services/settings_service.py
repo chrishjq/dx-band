@@ -13,6 +13,8 @@ from dxband.services.application_paths import default_library_root
 
 MetronomeMode = Literal["off", "count_in", "full"]
 METRONOME_MODES: tuple[MetronomeMode, ...] = ("off", "count_in", "full")
+ChannelMode = Literal["mono", "stereo"]
+CHANNEL_MODES: tuple[ChannelMode, ...] = ("mono", "stereo")
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +27,8 @@ class ApplicationSettings:
     singer_offset_ms: int
     musician_screen_fingerprint: str = ""
     musician_offset_ms: int = 0
+    # 耳返输出设备；None 表示使用系统默认或未单独配置
+    cue_audio_output_device: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,11 +54,27 @@ class MusicianDisplaySettings:
     beat_lights_visible: bool = False
 
 
+def _default_main_tracks() -> frozenset[TrackKind]:
+    return frozenset(TrackKind)
+
+
+def _default_cue_tracks() -> frozenset[TrackKind]:
+    return frozenset({TrackKind.VOCALS})
+
+
 @dataclass(frozen=True, slots=True)
 class MixerSettings:
     master_volume: float = 0.85
     muted_tracks: frozenset[TrackKind] = frozenset()
-    track_gain_db: dict[TrackKind, float] = field(default_factory=dict)
+    # 每轨左右声道增益（dB）；缺省表示 0 dB / 0 dB
+    track_gain_db: dict[TrackKind, tuple[float, float]] = field(default_factory=dict)
+    channel_mode: ChannelMode = "mono"
+    # 拍子机左右声道增益（dB）
+    metronome_gain_db: tuple[float, float] = (0.0, 0.0)
+    main_tracks: frozenset[TrackKind] = field(default_factory=_default_main_tracks)
+    cue_tracks: frozenset[TrackKind] = field(default_factory=_default_cue_tracks)
+    metronome_to_main: bool = True
+    metronome_to_cue: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +111,11 @@ class SettingsService:
         library_root = (
             Path(str(stored_root)).expanduser() if stored_root else default_library_root()
         )
+        raw_cue = self.settings.value("audio/cue_output_device", None)
+        try:
+            cue_device = self._to_int(raw_cue, 0) if raw_cue not in {None, ""} else None
+        except (TypeError, ValueError):
+            cue_device = None
         return ApplicationSettings(
             library_root=library_root,
             audio_output_device=output_device,
@@ -110,11 +135,13 @@ class SettingsService:
             musician_offset_ms=self._to_int(
                 self.settings.value("screens/musician_offset_ms", 0), 0
             ),
+            cue_audio_output_device=cue_device,
         )
 
     def save(self, value: ApplicationSettings) -> None:
         self.settings.setValue("library/root", str(value.library_root.expanduser()))
         self.settings.setValue("audio/output_device", value.audio_output_device)
+        self.settings.setValue("audio/cue_output_device", value.cue_audio_output_device)
         self.settings.setValue("screens/audience_fingerprint", value.audience_screen_fingerprint)
         self.settings.setValue("screens/singer_fingerprint", value.singer_screen_fingerprint)
         self.settings.setValue("screens/musician_fingerprint", value.musician_screen_fingerprint)
@@ -283,31 +310,114 @@ class SettingsService:
             for track in TrackKind
             if self._to_bool(self.settings.value(f"mix/muted/{track.value}", False))
         )
-        track_gain_db: dict[TrackKind, float] = {}
+        track_gain_db: dict[TrackKind, tuple[float, float]] = {}
         for track in TrackKind:
-            raw_gain = self.settings.value(f"mix/gain_db/{track.value}", 0.0)
-            try:
-                gain_db = max(-96.0, min(3.52, float(str(raw_gain))))
-            except (TypeError, ValueError):
-                gain_db = 0.0
-            if gain_db != 0.0:
-                track_gain_db[track] = gain_db
+            left_db, right_db = self._load_track_channel_gains_db(track)
+            if left_db != 0.0 or right_db != 0.0:
+                track_gain_db[track] = (left_db, right_db)
+        raw_mode = str(self.settings.value("mix/channel_mode", "mono") or "mono").strip()
+        channel_mode: ChannelMode = raw_mode if raw_mode in CHANNEL_MODES else "mono"
+        metronome_left = self._parse_track_gain_db(
+            self.settings.value("mix/metronome_gain_db_l", 0.0)
+        )
+        metronome_right = self._parse_track_gain_db(
+            self.settings.value("mix/metronome_gain_db_r", 0.0)
+        )
+        if not (
+            self.settings.contains("mix/metronome_gain_db_l")
+            or self.settings.contains("mix/metronome_gain_db_r")
+        ):
+            mono_click = self._parse_track_gain_db(
+                self.settings.value("mix/metronome_gain_db", 0.0)
+            )
+            metronome_left = metronome_right = mono_click
+        has_bus_routing = self.settings.contains("mix/bus_routing_version")
+        if has_bus_routing:
+            main_tracks = frozenset(
+                track
+                for track in TrackKind
+                if self._to_bool(self.settings.value(f"mix/main_track/{track.value}", True))
+            )
+            cue_tracks = frozenset(
+                track
+                for track in TrackKind
+                if self._to_bool(
+                    self.settings.value(
+                        f"mix/cue_track/{track.value}",
+                        track == TrackKind.VOCALS,
+                    )
+                )
+            )
+            metronome_to_main = self._to_bool(self.settings.value("mix/metronome_to_main", True))
+            metronome_to_cue = self._to_bool(self.settings.value("mix/metronome_to_cue", True))
+        else:
+            main_tracks = _default_main_tracks()
+            cue_tracks = _default_cue_tracks()
+            metronome_to_main = True
+            metronome_to_cue = True
         return MixerSettings(
             master_volume=volume,
             muted_tracks=muted,
             track_gain_db=track_gain_db,
+            channel_mode=channel_mode,
+            metronome_gain_db=(metronome_left, metronome_right),
+            main_tracks=main_tracks,
+            cue_tracks=cue_tracks,
+            metronome_to_main=metronome_to_main,
+            metronome_to_cue=metronome_to_cue,
         )
 
     def save_mixer_settings(self, value: MixerSettings) -> None:
         """同步全局混音参数到应用配置。"""
         self.settings.setValue("mix/master_volume", value.master_volume)
+        mode: ChannelMode = (
+            value.channel_mode if value.channel_mode in CHANNEL_MODES else "mono"
+        )
+        self.settings.setValue("mix/channel_mode", mode)
+        left_click, right_click = value.metronome_gain_db
+        left_click = max(-96.0, min(3.52, left_click))
+        right_click = max(-96.0, min(3.52, right_click))
+        self.settings.setValue("mix/metronome_gain_db_l", left_click)
+        self.settings.setValue("mix/metronome_gain_db_r", right_click)
+        self.settings.setValue("mix/metronome_gain_db", left_click)
+        self.settings.setValue("mix/bus_routing_version", 1)
+        self.settings.setValue("mix/metronome_to_main", value.metronome_to_main)
+        self.settings.setValue("mix/metronome_to_cue", value.metronome_to_cue)
         for track in TrackKind:
             self.settings.setValue(f"mix/muted/{track.value}", track in value.muted_tracks)
-            self.settings.setValue(
-                f"mix/gain_db/{track.value}",
-                max(-96.0, min(3.52, value.track_gain_db.get(track, 0.0))),
-            )
+            left_db, right_db = value.track_gain_db.get(track, (0.0, 0.0))
+            left_db = max(-96.0, min(3.52, left_db))
+            right_db = max(-96.0, min(3.52, right_db))
+            self.settings.setValue(f"mix/gain_db_l/{track.value}", left_db)
+            self.settings.setValue(f"mix/gain_db_r/{track.value}", right_db)
+            # 兼容旧版单滑轨配置键：写入左声道值
+            self.settings.setValue(f"mix/gain_db/{track.value}", left_db)
+            self.settings.setValue(f"mix/main_track/{track.value}", track in value.main_tracks)
+            self.settings.setValue(f"mix/cue_track/{track.value}", track in value.cue_tracks)
         self.settings.sync()
+
+    def _load_track_channel_gains_db(self, track: TrackKind) -> tuple[float, float]:
+        """读取左右声道增益；旧版单值配置会同时应用到两声道。"""
+        has_left = self.settings.contains(f"mix/gain_db_l/{track.value}")
+        has_right = self.settings.contains(f"mix/gain_db_r/{track.value}")
+        if has_left or has_right:
+            return (
+                self._parse_track_gain_db(
+                    self.settings.value(f"mix/gain_db_l/{track.value}", 0.0)
+                ),
+                self._parse_track_gain_db(
+                    self.settings.value(f"mix/gain_db_r/{track.value}", 0.0)
+                ),
+            )
+        mono = self._parse_track_gain_db(self.settings.value(f"mix/gain_db/{track.value}", 0.0))
+        return (mono, mono)
+
+    @staticmethod
+    def _parse_track_gain_db(raw_gain: object) -> float:
+        try:
+            return max(-96.0, min(3.52, float(str(raw_gain))))
+        except (TypeError, ValueError):
+            return 0.0
 
     def load_background_video_settings(self) -> BackgroundVideoSettings:
         mode = str(self.settings.value("background_video/mode", "fixed"))

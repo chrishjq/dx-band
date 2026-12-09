@@ -9,8 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from dxband import __version__
-from dxband.audio.output_device import AudioOutputDevice, list_output_devices
+from dxband.audio.output_device import AudioOutputDevice, list_output_devices, refresh_host_device_list
 from dxband.creation.model_download import (
     MODEL_ROLES,
     download_missing_model,
@@ -43,14 +43,9 @@ from dxband.creation.model_download import (
 from dxband.creation.package_validator import SongPackage
 from dxband.resource_paths import CONTROL_ICON_ROOT
 from dxband.services.app_updater import (
-    UpdateCancelledError,
     UpdateCheckResult,
     UpdateInfo,
-    can_self_update,
     check_for_update,
-    download_update,
-    format_size_mb,
-    stage_and_launch_updater,
 )
 from dxband.services.bundle_paths import is_frozen
 from dxband.services.ffmpeg_tools import (
@@ -235,6 +230,9 @@ class MainWindow(QMainWindow):
         )
         if previous_output_device is not None and settings.audio_output_device is None:
             self.settings_page.show_status("原音频输出设备已断开，已切换为系统默认设备")
+        mixer_settings = self.settings_service.load_mixer_settings()
+        self.settings_page.set_channel_mode(mixer_settings.channel_mode)
+        self.playback_page.set_channel_mode(mixer_settings.channel_mode)
         self.playback_page.set_metronome_mode(
             self.settings_service.load_metronome_mode()
         )
@@ -277,6 +275,7 @@ class MainWindow(QMainWindow):
         self.playback_page.set_auto_play_next(self.settings_service.load_auto_play_next())
         self.settings_page.save_requested.connect(self._save_settings)
         self.settings_page.language_changed.connect(self._save_language)
+        self.settings_page.channel_mode_changed.connect(self._channel_mode_changed)
         self.playback_page.background_video_settings_changed.connect(
             self._background_video_settings_changed
         )
@@ -286,11 +285,9 @@ class MainWindow(QMainWindow):
         )
         self.settings_page.set_update_version(__version__)
         self.settings_page.check_update_requested.connect(self._check_for_updates)
-        self.settings_page.install_update_requested.connect(self._install_system_update)
-        self.settings_page.cancel_update_requested.connect(self._cancel_system_update)
+        self.settings_page.open_update_link_requested.connect(self._open_update_link)
         self._update_messages: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self._update_thread: threading.Thread | None = None
-        self._update_cancel_event: threading.Event | None = None
         self._available_update: UpdateInfo | None = None
         self._creation_active = False
         self._update_timer = QTimer(self)
@@ -879,8 +876,8 @@ class MainWindow(QMainWindow):
             return
         messages = {
             "off": "拍子机已关闭",
-            "count_in": "拍子机已设为引导模式；打开乐手屏时，从歌曲开头播放前响两小节",
-            "full": "拍子机已设为全曲模式；打开乐手屏时，两小节引导后全程随小节拍点打拍",
+            "count_in": "拍子机已设为引导模式；从歌曲开头播放前响两小节",
+            "full": "拍子机已设为全曲模式；两小节引导后全程随小节拍点打拍",
         }
         self.playback_page.show_status(messages[typed_mode])
 
@@ -906,14 +903,27 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_output_devices(self) -> None:
+        previous_device = self.playback_controller.settings.audio_output_device
+        preferred_name = self.settings_page.selected_output_device_name()
+        self.playback_controller.release_audio_output()
         try:
+            # PortAudio caches the host device list at initialize time; a plain
+            # query_devices() call cannot see newly attached outputs.
+            refresh_host_device_list()
             devices = list_output_devices()
         except Exception as exc:
             self.settings_page.show_status(f"刷新音频输出设备失败：{exc}")
             return
-        previous_device = self.playback_controller.settings.audio_output_device
-        self._reconcile_output_device(self.playback_controller.settings, devices)
-        self.settings_page.set_output_devices(devices)
+        self._reconcile_output_device(
+            self.playback_controller.settings,
+            devices,
+            preferred_name=preferred_name,
+        )
+        self.settings_page.set_output_devices(
+            devices,
+            self.playback_controller.settings.audio_output_device,
+            preferred_name=preferred_name,
+        )
         if (
             previous_device is not None
             and self.playback_controller.settings.audio_output_device is None
@@ -926,8 +936,25 @@ class MainWindow(QMainWindow):
         self,
         settings: ApplicationSettings,
         devices: tuple[AudioOutputDevice, ...],
+        *,
+        preferred_name: str | None = None,
     ) -> ApplicationSettings:
         selected = settings.audio_output_device
+        if preferred_name is not None:
+            match = next((device for device in devices if device.name == preferred_name), None)
+            if match is not None:
+                if match.index == selected:
+                    return settings
+                updated = replace(settings, audio_output_device=match.index)
+                self.settings_service.save(updated)
+                self.playback_controller.apply_settings(updated)
+                return updated
+            if selected is None:
+                return settings
+            updated = replace(settings, audio_output_device=None)
+            self.settings_service.save(updated)
+            self.playback_controller.apply_settings(updated)
+            return updated
         if selected is None or any(device.index == selected for device in devices):
             return settings
         updated = replace(settings, audio_output_device=None)
@@ -989,6 +1016,18 @@ class MainWindow(QMainWindow):
         self.settings_page.show_status("语言已切换")
         if self._translator is not None:
             self._translator.set_language(language)
+
+    def _channel_mode_changed(self, mode: str) -> None:
+        previous = self.settings_service.load_mixer_settings().channel_mode
+        try:
+            self.playback_controller.apply_channel_mode(mode)
+        except Exception as exc:
+            self.settings_page.set_channel_mode(previous)
+            self.playback_page.set_channel_mode(previous)
+            self.settings_page.show_status(f"保存声道模式失败：{exc}")
+            return
+        label = "立体声" if mode == "stereo" else "单声道"
+        self.settings_page.show_status(f"声道模式已切换为{label}")
 
     def _background_video_settings_changed(self, value: object) -> None:
         if not isinstance(value, BackgroundVideoSettings):
@@ -1116,7 +1155,7 @@ class MainWindow(QMainWindow):
     def _check_for_updates(self, silent: bool = False) -> None:
         if self._update_thread is not None and self._update_thread.is_alive():
             if not silent:
-                self.settings_page.show_status("正在执行系统更新任务，请稍候", trusted=True)
+                self.settings_page.show_status("正在检查新版本，请稍候", trusted=True)
             return
         if not silent:
             self.settings_page.set_update_checking()
@@ -1137,54 +1176,16 @@ class MainWindow(QMainWindow):
         else:
             self._update_messages.put(("check_done", (silent, result)))
 
-    def _install_system_update(self) -> None:
+    def _open_update_link(self) -> None:
         update = self._available_update
-        if update is None:
+        if update is None or not update.cloud_drive_url.strip():
             self._check_for_updates(silent=False)
             return
-        if not can_self_update():
+        opened = QDesktopServices.openUrl(QUrl(update.cloud_drive_url))
+        if not opened:
             self.settings_page.show_status(
-                "当前为源码运行环境，仅正式安装包支持自动更新", trusted=True
+                "无法打开下载链接，请复制网盘地址后在浏览器中打开", trusted=True
             )
-            return
-        if self._update_thread is not None and self._update_thread.is_alive():
-            self.settings_page.show_status("正在下载主程序更新，请稍候", trusted=True)
-            return
-        cancel_event = threading.Event()
-        self._update_cancel_event = cancel_event
-        self.settings_page.set_update_downloading(0, update.artifact.size or None)
-        self._update_timer.start()
-        self._update_thread = threading.Thread(
-            target=self._download_update_worker,
-            args=(update, cancel_event),
-            name="app-update-download",
-            daemon=True,
-        )
-        self._update_thread.start()
-
-    def _download_update_worker(
-        self, update: UpdateInfo, cancel_event: threading.Event
-    ) -> None:
-        def _progress(received: int, total: int | None) -> None:
-            self._update_messages.put(("download_progress", (received, total)))
-
-        try:
-            archive_path = download_update(
-                update,
-                progress_callback=_progress,
-                cancel_event=cancel_event,
-            )
-        except UpdateCancelledError:
-            self._update_messages.put(("download_cancelled", update))
-        except Exception as exc:
-            self._update_messages.put(("download_failed", (update, str(exc))))
-        else:
-            self._update_messages.put(("download_done", (update, archive_path)))
-
-    def _cancel_system_update(self) -> None:
-        if self._update_cancel_event is not None:
-            self._update_cancel_event.set()
-            self.settings_page.cancel_update_button.setEnabled(False)
 
     def _drain_update_messages(self) -> None:
         processed = False
@@ -1201,28 +1202,7 @@ class MainWindow(QMainWindow):
                 silent, message = payload
                 self._update_thread = None
                 if not silent:
-                    self.settings_page.set_update_error(
-                        message, can_retry_install=self._available_update is not None
-                    )
-            elif kind == "download_progress":
-                received, total = payload
-                self.settings_page.set_update_downloading(received, total)
-            elif kind == "download_cancelled":
-                update = payload
-                self._update_thread = None
-                self._update_cancel_event = None
-                self._show_available_update(update)
-                self.settings_page.show_status("已取消下载更新（已保留断点续传进度）", trusted=True)
-            elif kind == "download_failed":
-                _update, message = payload
-                self._update_thread = None
-                self._update_cancel_event = None
-                self.settings_page.set_update_error(message, can_retry_install=True)
-            elif kind == "download_done":
-                update, archive_path = payload
-                self._update_thread = None
-                self._update_cancel_event = None
-                self._apply_downloaded_update(update, archive_path)
+                    self.settings_page.set_update_error(message)
         if not processed and (self._update_thread is None or not self._update_thread.is_alive()):
             self._update_timer.stop()
 
@@ -1231,9 +1211,8 @@ class MainWindow(QMainWindow):
         self._set_sidebar_update_badge(True)
         self.settings_page.set_update_available(
             update.version,
-            format_size_mb(update.artifact.size),
+            update.cloud_drive_url,
             update.release_notes,
-            can_install=can_self_update(),
         )
 
     def _handle_update_check_done(self, silent: bool, result: UpdateCheckResult) -> None:
@@ -1248,42 +1227,6 @@ class MainWindow(QMainWindow):
                 f"当前版本 {result.current_version} 已是最新"
             )
 
-    def _apply_downloaded_update(self, update: UpdateInfo, archive_path: Path) -> None:
-        if self.playback_controller.is_playing or self._creation_active:
-            self._show_available_update(update)
-            QMessageBox.warning(
-                self,
-                "暂无法重启更新",
-                "当前正在播放演出或制作歌曲，请先停止当前任务后再次点击「立即更新」（无需重新下载）。",
-            )
-            return
-        reply = QMessageBox.question(
-            self,
-            "安装系统更新",
-            f"新版本 {update.version} 已下载并校验完成。\n"
-            "点击「是」将关闭软件、替换主程序并自动重启（已安装的模型与歌曲库不受影响）。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            self._show_available_update(update)
-            return
-        self.settings_page.set_update_applying()
-        QApplication.processEvents()
-        try:
-            stage_and_launch_updater(archive_path)
-        except Exception as exc:
-            LOGGER.warning("failed to launch system updater: %s", exc)
-            self.settings_page.set_update_error(str(exc), can_retry_install=True)
-            QMessageBox.critical(self, "更新失败", str(exc))
-            return
-        self.playback_controller.close()
-        app = QApplication.instance()
-        if app is not None:
-            app.quit()
-
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._update_cancel_event is not None:
-            self._update_cancel_event.set()
         self.playback_controller.close()
         super().closeEvent(event)

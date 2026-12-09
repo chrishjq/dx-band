@@ -65,20 +65,21 @@ ENGLISH: dict[str, str] = {
     "更新系统 · 新版本": "Update Available",
     "系统更新": "System Update",
     "检查更新": "Check for Updates",
-    "立即更新": "Update Now",
-    "仅更新主程序，不影响已安装的模型与歌曲库": "Updates the app only; installed models and song library stay intact",
+    "打开下载链接": "Open Download Link",
+    "检查到新版本后可获取网盘下载链接；如需帮助可联系客服": (
+        "When a new version is available, the cloud drive download link is shown; "
+        "contact support if you need help"
+    ),
     "正在检查新版本…": "Checking for updates…",
-    "正在校验并准备重启更新…": "Verifying and preparing to restart…",
-    "正在执行系统更新任务，请稍候": "System update is already in progress",
-    "正在下载主程序更新，请稍候": "Downloading system update, please wait",
-    "当前为源码运行环境，仅正式安装包支持自动更新": "Running from source; self-update is only available in packaged builds",
-    "已取消下载更新（已保留断点续传进度）": "Update download cancelled (resume progress saved)",
-    "暂无法重启更新": "Cannot Restart for Update Yet",
-    "安装系统更新": "Install System Update",
-    "更新失败": "Update Failed",
+    "正在检查新版本，请稍候": "Checking for updates, please wait",
+    "如需帮助可联系客服": "Contact support if you need help",
+    "下载地址：": "Download link: ",
+    "无法打开下载链接，请复制网盘地址后在浏览器中打开": (
+        "Could not open the download link; copy the cloud drive URL and open it in a browser"
+    ),
     "观众屏视觉": "Audience Screen Appearance",
     "管理背景素材并预览观众屏字幕字体": "Manage backgrounds and preview audience subtitles",
-    "字幕字体": "Subtitle Font",
+    "字体": "Subtitle Font",
     "背景资源": "Background Videos",
     "添加": "Add",
     "移除": "Remove",
@@ -173,14 +174,24 @@ ENGLISH: dict[str, str] = {
     "自动播放下一首": "Auto-play Next Song",
     "当前歌曲自然结束后，自动加载并播放下一首": "Load and play the next song when this one ends",
     "六轨混音": "Six-Stem Mixer",
+    "左": "L",
+    "右": "R",
     "主音量": "Master Volume",
+    "音量": "Volume",
+    "声道模式": "Channel Mode",
+    "单声道": "Mono",
+    "立体声": "Stereo",
+    "每轨使用单个音量滑轨": "Use one volume slider per stem",
+    "每轨显示左右声道音量滑轨": "Show left/right volume sliders per stem",
+    "声道模式已切换为单声道": "Channel mode set to mono",
+    "声道模式已切换为立体声": "Channel mode set to stereo",
     "舞台三屏输出": "Three-Screen Output",
     "观众": "Audience",
-    "显示器": "Display",
+    "显示": "Display",
     "补偿": "Offset",
     "字号": "Font",
-    "随机模式": "Random",
-    "播放策略": "Playback Mode",
+    "随机": "Random",
+    "背景": "Playback Mode",
     "显示拍子灯": "Show Beat Lights",
     "显示歌曲信息": "Show Song Info",
     "开启扫码": "Enable QR Access",
@@ -197,15 +208,12 @@ ENGLISH: dict[str, str] = {
     "拍子机模式": "Metronome mode",
     "点击切换拍子机状态：关闭 / 引导（进歌前两小节）/ 全曲（两小节引导 + 全程随小节拍点打拍）": "Click to cycle metronome: Off / Count-in (2 bars before song) / Full (2-bar count-in + full-song beat clicks)",
     "拍子机已关闭": "Metronome disabled",
-    "拍子机已设为引导模式；打开乐手屏时，从歌曲开头播放前响两小节": "Metronome set to count-in: plays two bars before the song starts",
-    "拍子机已设为全曲模式；打开乐手屏时，两小节引导后全程随小节拍点打拍": "Metronome set to full song: 2-bar count-in plus beat-aligned clicks throughout",
+    "拍子机已设为引导模式；从歌曲开头播放前响两小节": "Metronome set to count-in: plays two bars before the song starts",
+    "拍子机已设为全曲模式；两小节引导后全程随小节拍点打拍": "Metronome set to full song: 2-bar count-in plus beat-aligned clicks throughout",
     "网页乐手屏开关": "Web musician screen toggle",
     "让同一局域网内的手机或 iPad 打开乐手谱面": "Let phones or tablets on this network open the musician score",
-    "实时歌词监看": "Live Lyrics Preview",
     "可用滚轮调整；按 Enter 或点击其他位置后退出编辑": "Use the scroll wheel to adjust; press Enter or click elsewhere to finish",
     "可输入或用滚轮调整；按 Enter 或点击其他位置后退出编辑": "Type or scroll to adjust; press Enter or click elsewhere to finish",
-    "当前句：—": "Current: —",
-    "下一句：—": "Next: —",
     "等待加载": "Waiting to load",
     "人声": "Vocals",
     "鼓组": "Drums",
@@ -586,6 +594,7 @@ PREFIXES: tuple[tuple[str, str], ...] = (
     ("上传背景视频失败：", "Could not import background video: "),
     ("刷新音频输出设备失败：", "Could not refresh audio devices: "),
     ("保存引导拍子声设置失败：", "Could not save count-in sound: "),
+    ("保存声道模式失败：", "Could not save channel mode: "),
     ("保存背景视频设置失败：", "Could not save background video settings: "),
     ("保存自动播放设置失败：", "Could not save auto-play: "),
     ("应用观众屏字体失败：", "Could not apply audience font: "),
@@ -673,8 +682,24 @@ def english(text: str) -> str:
         return f"{english(match.group(1))} mute toggle"
     if match := re.fullmatch(r"(.+)轨音量", text):
         return f"{english(match.group(1))} volume"
+    if match := re.fullmatch(r"(.+)轨(左|右)声道音量", text):
+        channel = "left" if match.group(2) == "左" else "right"
+        return f"{english(match.group(1))} {channel} volume"
     if match := re.fullmatch(r"调整(.+)轨音量", text):
         return f"Adjust {english(match.group(1))} volume"
+    if match := re.fullmatch(r"调整(.+)轨(左|右)声道音量", text):
+        channel = "left" if match.group(2) == "左" else "right"
+        return f"Adjust {english(match.group(1))} {channel} volume"
+    if text == "拍子机音量":
+        return "Metronome volume"
+    if text == "调整拍子机音量":
+        return "Adjust metronome volume"
+    if match := re.fullmatch(r"拍子机(左|右)声道音量", text):
+        channel = "left" if match.group(1) == "左" else "right"
+        return f"Metronome {channel} volume"
+    if match := re.fullmatch(r"调整拍子机(左|右)声道音量", text):
+        channel = "left" if match.group(1) == "左" else "right"
+        return f"Adjust metronome {channel} volume"
     if match := re.fullmatch(r"点击切换(.+)轨道；彩色为启用，灰色为静音", text):
         return f"Toggle {english(match.group(1))}; colored means enabled, gray means muted"
     if match := re.fullmatch(r"点击打开或关闭(.+)屏输出窗口；彩色为已打开", text):

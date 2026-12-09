@@ -36,8 +36,10 @@ from dxband.ui.services.audience_font_library import AudienceFontLibrary
 from dxband.ui.services.background_video_library import BackgroundVideoLibrary
 from dxband.ui.services.screen_manager import ScreenManager
 from dxband.ui.services.settings_service import (
+    CHANNEL_MODES,
     ApplicationSettings,
     BackgroundVideoSettings,
+    ChannelMode,
     MetronomeMode,
     MixerSettings,
     MusicianDisplaySettings,
@@ -81,9 +83,15 @@ class PlaybackController(QObject):
         mix_settings = settings_service.load_mixer_settings()
         self._mix_muted = {track: track in mix_settings.muted_tracks for track in TrackKind}
         self._mix_gain_db = {
-            track: self._snap_track_gain_db(mix_settings.track_gain_db.get(track, 0.0))
+            track: self._snap_channel_gains_db(mix_settings.track_gain_db.get(track, (0.0, 0.0)))
             for track in TrackKind
         }
+        self._mix_channel_mode: ChannelMode = (
+            mix_settings.channel_mode if mix_settings.channel_mode in CHANNEL_MODES else "mono"
+        )
+        self._mix_metronome_gain_db = self._snap_channel_gains_db(mix_settings.metronome_gain_db)
+        if self._mix_channel_mode == "mono":
+            self._collapse_gains_to_mono()
         self._mix_volume = mix_settings.master_volume
         self._playback_rate = 1.0
         language = settings_service.load_language()
@@ -122,6 +130,7 @@ class PlaybackController(QObject):
         self.page.seek_requested.connect(self._seek)
         self.page.track_mute_requested.connect(self._set_track_mute)
         self.page.track_gain_requested.connect(self._set_track_gain)
+        self.page.metronome_gain_requested.connect(self._set_metronome_gain)
         self.page.master_volume_requested.connect(self._set_master_volume)
         self.page.playback_bpm_requested.connect(self._set_playback_bpm)
         self.page.audience_output_toggled.connect(self._set_audience_output_enabled)
@@ -158,6 +167,8 @@ class PlaybackController(QObject):
         )
         self.page.set_track_mutes(self._mix_muted)
         self.page.set_track_gains_db(self._mix_gain_db)
+        self.page.set_channel_mode(self._mix_channel_mode)
+        self.page.set_metronome_gains_db(self._mix_metronome_gain_db)
         self.page.set_master_volume(self._mix_volume)
         self.screen_manager.set_offsets(
             self.settings.audience_offset_ms, self.settings.singer_offset_ms
@@ -236,6 +247,8 @@ class PlaybackController(QObject):
 
     def apply_settings(self, value: ApplicationSettings) -> None:
         self.settings = value
+        if self._engine is not None:
+            self._engine.output_device = value.audio_output_device
         self.screen_manager.set_offsets(value.audience_offset_ms, value.singer_offset_ms)
         self.screen_manager.set_musician_offset(value.musician_offset_ms)
         self.page.set_offsets(
@@ -248,6 +261,11 @@ class PlaybackController(QObject):
             value.singer_screen_fingerprint,
             value.musician_screen_fingerprint,
         )
+
+    def release_audio_output(self) -> None:
+        """Close open PortAudio streams so the host device list can be rescanned."""
+        if self._engine is not None:
+            self._engine.release_for_device_rescan()
 
     def apply_background_video_settings(self, value: BackgroundVideoSettings) -> None:
         self.background_video_settings = value
@@ -417,6 +435,7 @@ class PlaybackController(QObject):
             gain_db=self._mix_gain_db,
             mute_fade_ms=12,
             master_volume=self._mix_volume,
+            metronome_gain_db=self._mix_metronome_gain_db,
         )
         self._engine.set_playback_rate(self._playback_rate)
         self._sync_beat_prompt()
@@ -443,6 +462,8 @@ class PlaybackController(QObject):
         self.page.set_available_tracks(set(pcm.tracks))
         self.page.set_track_mutes(default_mutes)
         self.page.set_track_gains_db(self._mix_gain_db)
+        self.page.set_channel_mode(self._mix_channel_mode)
+        self.page.set_metronome_gains_db(self._mix_metronome_gain_db)
         self.page.set_playback_state(PlaybackState.STOPPED.value)
         self._playback_state = PlaybackState.STOPPED.value
         self._position_changed(0)
@@ -451,8 +472,7 @@ class PlaybackController(QObject):
         self.song_loaded.emit(package.config.song_id)
         if self._auto_play_after_load:
             self._auto_play_after_load = False
-            self._engine.play()
-            self._playback_started = self._engine.state() == PlaybackState.PLAYING
+            self._begin_playback()
 
     def _toggle_playback(self) -> None:
         if self._engine is None:
@@ -460,9 +480,18 @@ class PlaybackController(QObject):
         if self._engine.state() == PlaybackState.PLAYING:
             self._engine.pause()
         else:
-            self._engine.play()
-            self._playback_started = self._engine.state() == PlaybackState.PLAYING
+            self._begin_playback()
         self._set_guide_countdown(*self._engine.guide_countdown())
+
+    def _begin_playback(self) -> None:
+        """Start audio only after non-realtime startup work has already run."""
+        if self._engine is None:
+            return
+        # caffeinate 启动本身会占一点主线程；放到出声前，避免开播后抢混音。
+        if self._sleep_token is None:
+            self._sleep_token = sleep_inhibitor.acquire("正式播放")
+        self._engine.play()
+        self._playback_started = self._engine.state() == PlaybackState.PLAYING
 
     def _stop(self) -> None:
         if self._engine is not None:
@@ -494,16 +523,100 @@ class PlaybackController(QObject):
             self._engine.set_track_muted(track, muted)
         self._save_mixer_settings()
 
-    def _set_track_gain(self, track_value: str, value_db: float) -> None:
+    def _set_track_gain(self, track_value: str, channel: str, value_db: float) -> None:
         try:
             track = TrackKind(track_value)
         except ValueError:
             return
+        if channel not in {"left", "right"}:
+            return
         value_db = self._snap_track_gain_db(value_db)
-        self._mix_gain_db[track] = value_db
+        left_db, right_db = self._mix_gain_db[track]
+        if channel == "left":
+            left_db = value_db
+        else:
+            right_db = value_db
+        self._mix_gain_db[track] = (left_db, right_db)
         if self._engine is not None:
-            self._engine.set_track_gain_db(track, value_db)
+            self._engine.set_track_gain_db(
+                track,
+                value_db,
+                channel="left" if channel == "left" else "right",
+            )
         self._save_mixer_settings()
+
+    def _set_metronome_gain(self, channel: str, value_db: float) -> None:
+        if channel not in {"left", "right"}:
+            return
+        value_db = self._snap_track_gain_db(value_db)
+        left_db, right_db = self._mix_metronome_gain_db
+        if channel == "left":
+            left_db = value_db
+        else:
+            right_db = value_db
+        self._mix_metronome_gain_db = (left_db, right_db)
+        if self._engine is not None:
+            self._engine.set_metronome_gain_db(
+                value_db,
+                channel="left" if channel == "left" else "right",
+            )
+        self._save_mixer_settings()
+
+    def apply_channel_mode(self, mode: ChannelMode | str) -> None:
+        typed: ChannelMode = mode if mode in CHANNEL_MODES else "mono"
+        previous = self._mix_channel_mode
+        self._mix_channel_mode = typed
+        if typed == "mono" and previous != "mono":
+            self._collapse_gains_to_mono()
+            self._apply_gains_to_engine()
+            self.page.set_track_gains_db(self._mix_gain_db)
+            self.page.set_metronome_gains_db(self._mix_metronome_gain_db)
+        self.page.set_channel_mode(typed)
+        self._save_mixer_settings()
+
+    def _collapse_gains_to_mono(self) -> None:
+        """单声道模式下左右声道必须同音量：取线性平均后再量化。"""
+        self._mix_gain_db = {
+            track: self._mono_gain_pair(left_db, right_db)
+            for track, (left_db, right_db) in self._mix_gain_db.items()
+        }
+        left_db, right_db = self._mix_metronome_gain_db
+        self._mix_metronome_gain_db = self._mono_gain_pair(left_db, right_db)
+
+    def _apply_gains_to_engine(self) -> None:
+        if self._engine is None:
+            return
+        for track, (left_db, right_db) in self._mix_gain_db.items():
+            self._engine.set_track_gain_db(track, left_db, channel="left")
+            self._engine.set_track_gain_db(track, right_db, channel="right")
+        left_db, right_db = self._mix_metronome_gain_db
+        self._engine.set_metronome_gain_db(left_db, channel="left")
+        self._engine.set_metronome_gain_db(right_db, channel="right")
+
+    @classmethod
+    def _mono_gain_pair(cls, left_db: float, right_db: float) -> tuple[float, float]:
+        mono_db = cls._average_gain_db(left_db, right_db)
+        return (mono_db, mono_db)
+
+    @classmethod
+    def _average_gain_db(cls, left_db: float, right_db: float) -> float:
+        left_linear = 0.0 if left_db <= -96.0 else math.pow(10.0, left_db / 20.0)
+        right_linear = 0.0 if right_db <= -96.0 else math.pow(10.0, right_db / 20.0)
+        average = (left_linear + right_linear) / 2.0
+        if average <= 0.0:
+            return -96.0
+        return cls._snap_track_gain_db(20.0 * math.log10(average))
+
+    @classmethod
+    def _snap_channel_gains_db(
+        cls,
+        value: float | tuple[float, float],
+    ) -> tuple[float, float]:
+        if isinstance(value, tuple):
+            left_db, right_db = value
+        else:
+            left_db = right_db = value
+        return (cls._snap_track_gain_db(left_db), cls._snap_track_gain_db(right_db))
 
     @staticmethod
     def _snap_track_gain_db(value_db: float) -> float:
@@ -538,6 +651,8 @@ class PlaybackController(QObject):
                         track for track, muted in self._mix_muted.items() if muted
                     ),
                     track_gain_db=dict(self._mix_gain_db),
+                    channel_mode=self._mix_channel_mode,
+                    metronome_gain_db=self._mix_metronome_gain_db,
                 )
             )
         except Exception as exc:
@@ -1147,10 +1262,7 @@ class PlaybackController(QObject):
         if self._engine is None:
             return
         musical = self._package.config.musical if self._package is not None else None
-        musician = self.screen_manager.musician_window
-        musician_visible = musician is not None and musician.isVisible()
-        musician_open = musician_visible or self._web_musician_server.running
-        active_mode: MetronomeMode = self._metronome_mode if musician_open else "off"
+        active_mode: MetronomeMode = self._metronome_mode
         beat_times_ms, downbeat_times_ms = self._metronome_beat_grid(self._package)
         self._engine.set_guide_beats(
             active_mode != "off",

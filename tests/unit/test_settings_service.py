@@ -144,7 +144,12 @@ def test_mixer_settings_are_persisted(tmp_path: Path) -> None:
         MixerSettings(
             master_volume=0.64,
             muted_tracks=frozenset({TrackKind.DRUMS, TrackKind.OTHER}),
-            track_gain_db={TrackKind.VOCALS: -6.0, TrackKind.GUITAR: 3.0},
+            track_gain_db={
+                TrackKind.VOCALS: (-6.0, -3.0),
+                TrackKind.GUITAR: (3.0, 1.5),
+            },
+            channel_mode="stereo",
+            metronome_gain_db=(-6.0, -3.0),
         )
     )
 
@@ -152,8 +157,22 @@ def test_mixer_settings_are_persisted(tmp_path: Path) -> None:
     assert reopened.load_mixer_settings() == MixerSettings(
         master_volume=0.64,
         muted_tracks=frozenset({TrackKind.DRUMS, TrackKind.OTHER}),
-        track_gain_db={TrackKind.VOCALS: -6.0, TrackKind.GUITAR: 3.0},
+        track_gain_db={
+            TrackKind.VOCALS: (-6.0, -3.0),
+            TrackKind.GUITAR: (3.0, 1.5),
+        },
+        channel_mode="stereo",
+        metronome_gain_db=(-6.0, -3.0),
     )
+
+
+def test_mixer_settings_migrate_legacy_mono_gain(tmp_path: Path) -> None:
+    settings = QSettings(str(tmp_path / "legacy-mix.ini"), QSettings.Format.IniFormat)
+    settings.setValue("mix/gain_db/vocals", -6.0)
+    settings.sync()
+
+    service = SettingsService(settings)
+    assert service.load_mixer_settings().track_gain_db[TrackKind.VOCALS] == (-6.0, -6.0)
 
 
 def test_beat_prompt_sound_is_disabled_by_default_and_persisted(tmp_path: Path) -> None:

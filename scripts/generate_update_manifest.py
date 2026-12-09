@@ -29,12 +29,15 @@ def build_manifest(
     *,
     manifest_path: Path,
     version: str,
-    platform: str,
-    artifact: Path,
-    base_url: str,
+    platform: str | None = None,
+    artifact: Path | None = None,
+    base_url: str = DEFAULT_BASE_URL,
     release_notes: str = "",
+    cloud_drive_url: str = "",
 ) -> dict[str, object]:
-    if not artifact.is_file():
+    if (platform is None) != (artifact is None):
+        raise ValueError("platform and artifact must be provided together")
+    if artifact is not None and not artifact.is_file():
         raise FileNotFoundError(f"Update artifact not found: {artifact}")
 
     existing: dict[str, object] = {}
@@ -49,19 +52,25 @@ def build_manifest(
     raw_platforms = existing.get("platforms")
     platforms = dict(raw_platforms) if isinstance(raw_platforms, dict) else {}
 
-    clean_base = base_url.rstrip("/")
-    platforms[platform] = {
-        "url": f"{clean_base}/{artifact.name}",
-        "sha256": sha256_file(artifact),
-        "size": artifact.stat().st_size,
-    }
+    if platform is not None and artifact is not None:
+        clean_base = base_url.rstrip("/")
+        platforms[platform] = {
+            "url": f"{clean_base}/{artifact.name}",
+            "sha256": sha256_file(artifact),
+            "size": artifact.stat().st_size,
+        }
 
     notes = release_notes.strip() or str(existing.get("release_notes") or "").strip()
+    resolved_cloud_drive = cloud_drive_url.strip() or str(
+        existing.get("cloud_drive_url") or existing.get("download_url") or ""
+    ).strip()
     payload: dict[str, object] = {
         "version": version,
         "release_notes": notes,
-        "platforms": platforms,
+        "cloud_drive_url": resolved_cloud_drive,
     }
+    if platforms:
+        payload["platforms"] = platforms
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
@@ -76,18 +85,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True, help="Release version (YYYY.M.D[.rev])")
     parser.add_argument(
         "--platform",
-        required=True,
         choices=("macos-arm64", "windows-x64"),
-        help="Target platform key",
+        help="Optional target platform key when also writing package metadata",
     )
-    parser.add_argument("--artifact", required=True, type=Path, help="Update zip archive path")
+    parser.add_argument("--artifact", type=Path, help="Optional update zip archive path")
     parser.add_argument(
         "--base-url",
         default=DEFAULT_BASE_URL,
-        help="Public base URL where update packages are hosted",
+        help="Public base URL where update packages are hosted (legacy direct download)",
+    )
+    parser.add_argument(
+        "--cloud-drive-url",
+        default="",
+        help="Cloud drive / pan share URL shown in-app after update check",
     )
     parser.add_argument("--notes", default="", help="Optional release notes")
     args = parser.parse_args(argv)
+
+    if (args.platform is None) != (args.artifact is None):
+        parser.error("--platform and --artifact must be provided together")
+    if args.platform is None and not args.cloud_drive_url.strip():
+        parser.error("provide --cloud-drive-url, or both --platform and --artifact")
 
     payload = build_manifest(
         manifest_path=args.manifest,
@@ -96,12 +114,19 @@ def main(argv: list[str] | None = None) -> int:
         artifact=args.artifact,
         base_url=args.base_url,
         release_notes=args.notes,
+        cloud_drive_url=args.cloud_drive_url,
     )
-    entry = payload["platforms"][args.platform]  # type: ignore[index]
-    print(f"Updated {args.manifest} for {args.platform} ({args.version})")
-    print(f"  url:    {entry['url']}")
-    print(f"  size:   {entry['size']} bytes")
-    print(f"  sha256: {entry['sha256']}")
+    print(f"Updated {args.manifest} ({args.version})")
+    print(f"  cloud_drive_url: {payload.get('cloud_drive_url') or '(empty)'}")
+    if args.platform is not None:
+        platforms = payload.get("platforms")
+        assert isinstance(platforms, dict)
+        entry = platforms[args.platform]
+        assert isinstance(entry, dict)
+        print(f"  platform: {args.platform}")
+        print(f"  url:      {entry['url']}")
+        print(f"  size:     {entry['size']} bytes")
+        print(f"  sha256:   {entry['sha256']}")
     return 0
 
 

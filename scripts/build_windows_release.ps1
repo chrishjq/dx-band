@@ -135,7 +135,7 @@ $BundleNote = if ($BuildFull) {
     "No bundled-resources: after unpacking, open Settings to download models."
   }
 } else {
-  "App-only update build complete. Upload the -app.zip and latest.json to: $BaseUrl/"
+  "App-only update build complete. Upload the -app.zip to your cloud drive, set cloud_drive_url in latest.json, then upload latest.json to: $BaseUrl/"
 }
 
 Write-Host ""

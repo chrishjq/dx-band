@@ -58,6 +58,24 @@ def test_refresh_output_devices_keeps_current_selection(qtbot: QtBot) -> None:
     assert page.output_combo.itemData(3) == 3
 
 
+def test_channel_mode_buttons_emit_user_changes(qtbot: QtBot) -> None:
+    page = SettingsPage()
+    qtbot.addWidget(page)
+    changes: list[str] = []
+    page.channel_mode_changed.connect(changes.append)
+
+    assert page.channel_mode() == "mono"
+    page.set_channel_mode("stereo")
+    assert page.channel_mode() == "stereo"
+    assert changes == []
+
+    page.mono_mode_button.click()
+    assert page.channel_mode() == "mono"
+    assert changes == ["mono"]
+    page.stereo_mode_button.click()
+    assert changes == ["mono", "stereo"]
+
+
 def test_language_selection_is_persisted_and_emits_only_user_changes(
     qtbot: QtBot, tmp_path: Path
 ) -> None:
@@ -162,15 +180,45 @@ def test_main_window_refresh_button_rescans_output_devices(
     settings.setValue("library/root", str(tmp_path / "library"))
     settings_service = SettingsService(settings)
     scans = [(_device(1, "内置扬声器"),), (_device(1, "内置扬声器"), _device(4, "USB 声卡"))]
+    host_refreshes: list[bool] = []
     monkeypatch.setattr(main_window, "SettingsService", lambda: settings_service)
     monkeypatch.setattr(main_window, "list_output_devices", lambda: scans.pop(0))
+    monkeypatch.setattr(
+        main_window,
+        "refresh_host_device_list",
+        lambda: host_refreshes.append(True),
+    )
     window = main_window.MainWindow()
     qtbot.addWidget(window)
 
     window.settings_page.refresh_output_devices_button.click()
 
+    assert host_refreshes == [True]
     assert window.settings_page.output_combo.count() == 3
     assert window.settings_page.output_combo.itemData(2) == 4
+    assert window.settings_page.status_label.text() == "已刷新音频输出设备：发现 2 个设备"
+    window.close()
+
+
+def test_refresh_remaps_selected_output_device_when_index_changes(
+    qtbot: QtBot, monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = QSettings(str(tmp_path / "remap-device.ini"), QSettings.Format.IniFormat)
+    settings.setValue("library/root", str(tmp_path / "library"))
+    settings.setValue("audio/output_device", 3)
+    settings_service = SettingsService(settings)
+    scans = [(_device(3, "USB 声卡"),), (_device(1, "内置扬声器"), _device(5, "USB 声卡"))]
+    monkeypatch.setattr(main_window, "SettingsService", lambda: settings_service)
+    monkeypatch.setattr(main_window, "list_output_devices", lambda: scans.pop(0))
+    monkeypatch.setattr(main_window, "refresh_host_device_list", lambda: None)
+    window = main_window.MainWindow()
+    qtbot.addWidget(window)
+
+    window.settings_page.refresh_output_devices_button.click()
+
+    assert settings_service.load().audio_output_device == 5
+    assert window.playback_controller.settings.audio_output_device == 5
+    assert window.settings_page.output_combo.currentData() == 5
     assert window.settings_page.status_label.text() == "已刷新音频输出设备：发现 2 个设备"
     window.close()
 
@@ -207,6 +255,7 @@ def test_refresh_disconnects_selected_output_device_in_playback_settings(
     scans = [(_device(3, "USB 声卡"),), (_device(1, "内置扬声器"),)]
     monkeypatch.setattr(main_window, "SettingsService", lambda: settings_service)
     monkeypatch.setattr(main_window, "list_output_devices", lambda: scans.pop(0))
+    monkeypatch.setattr(main_window, "refresh_host_device_list", lambda: None)
     window = main_window.MainWindow()
     qtbot.addWidget(window)
 

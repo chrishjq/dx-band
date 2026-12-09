@@ -116,7 +116,9 @@ if [[ "$MODE" == "app-only" ]]; then
     echo "  $DIST_DIR/$UPDATE_ZIP_NAME"
     echo "  $MANIFEST_PATH"
     echo
-    echo "Upload $UPDATE_ZIP_NAME and latest.json to: ${UPDATE_BASE_URL}/"
+    echo "1) Upload $UPDATE_ZIP_NAME to your cloud drive"
+    echo "2) Set cloud_drive_url in $MANIFEST_PATH (or regenerate with --cloud-drive-url)"
+    echo "3) Upload latest.json to: ${UPDATE_BASE_URL}/"
   }
   exit 0
 fi

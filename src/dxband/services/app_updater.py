@@ -63,7 +63,8 @@ class UpdateInfo:
     version: str
     release_notes: str
     platform: str
-    artifact: UpdateArtifact
+    cloud_drive_url: str
+    artifact: UpdateArtifact | None = None
 
 
 @dataclass(frozen=True)
@@ -179,29 +180,33 @@ def parse_update_manifest(
         )
 
     platform_key = platform or current_platform_key()
+    entry: dict[str, object] | None = None
     platforms = payload.get("platforms")
-    if not isinstance(platforms, dict):
-        return UpdateCheckResult(
-            current_version=current_version,
-            update_available=False,
-            update=None,
-        )
-    entry = platforms.get(platform_key)
-    if not isinstance(entry, dict):
-        return UpdateCheckResult(
-            current_version=current_version,
-            update_available=False,
-            update=None,
-        )
+    if isinstance(platforms, dict):
+        raw_entry = platforms.get(platform_key)
+        if isinstance(raw_entry, dict):
+            entry = raw_entry
 
-    raw_url = str(entry.get("url") or "").strip()
-    expected_sha256 = str(entry.get("sha256") or "").strip().lower()
-    raw_size = entry.get("size", 0)
-    size = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else 0
-    if not raw_url or not expected_sha256:
-        raise UpdateError("更新清单缺少下载地址或校验值")
+    cloud_drive_url = ""
+    if entry is not None:
+        cloud_drive_url = str(entry.get("cloud_drive_url") or "").strip()
+    if not cloud_drive_url:
+        cloud_drive_url = str(
+            payload.get("cloud_drive_url") or payload.get("download_url") or ""
+        ).strip()
+    if not cloud_drive_url:
+        raise UpdateError("更新清单缺少网盘下载地址（cloud_drive_url）")
 
-    resolved_url = urllib.parse.urljoin(manifest_url or update_manifest_url(), raw_url)
+    artifact: UpdateArtifact | None = None
+    if entry is not None:
+        raw_url = str(entry.get("url") or "").strip()
+        expected_sha256 = str(entry.get("sha256") or "").strip().lower()
+        raw_size = entry.get("size", 0)
+        size = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else 0
+        if raw_url and expected_sha256:
+            resolved_url = urllib.parse.urljoin(manifest_url or update_manifest_url(), raw_url)
+            artifact = UpdateArtifact(url=resolved_url, sha256=expected_sha256, size=size)
+
     notes = str(payload.get("release_notes") or "").strip()
     return UpdateCheckResult(
         current_version=current_version,
@@ -210,7 +215,8 @@ def parse_update_manifest(
             version=remote_version,
             release_notes=notes,
             platform=platform_key,
-            artifact=UpdateArtifact(url=resolved_url, sha256=expected_sha256, size=size),
+            cloud_drive_url=cloud_drive_url,
+            artifact=artifact,
         ),
     )
 
@@ -250,6 +256,8 @@ def check_for_update(
 
 
 def _archive_filename(update: UpdateInfo) -> str:
+    if update.artifact is None:
+        raise UpdateError("更新清单缺少可直接下载的更新包地址")
     parsed = urllib.parse.urlparse(update.artifact.url)
     name = Path(parsed.path).name
     if name:
@@ -266,10 +274,13 @@ def download_update(
     timeout: float = 30.0,
 ) -> Path:
     """Download the update archive with resume support and SHA-256 verification."""
+    if update.artifact is None:
+        raise UpdateError("当前更新仅提供网盘下载链接，不支持应用内自动下载")
+    artifact = update.artifact
     target_dir = destination_dir or (updates_directory() / update.version)
     target_dir.mkdir(parents=True, exist_ok=True)
     final_path = target_dir / _archive_filename(update)
-    expected_hash = update.artifact.sha256.lower()
+    expected_hash = artifact.sha256.lower()
 
     if final_path.is_file():
         if sha256_file(final_path).lower() == expected_hash:
@@ -286,7 +297,7 @@ def download_update(
     if existing_size > 0:
         headers["Range"] = f"bytes={existing_size}-"
 
-    request = urllib.request.Request(update.artifact.url, headers=headers)
+    request = urllib.request.Request(artifact.url, headers=headers)
     try:
         response = urllib.request.urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
@@ -295,7 +306,7 @@ def download_update(
             partial_path.unlink(missing_ok=True)
             existing_size = 0
             retry_req = urllib.request.Request(
-                update.artifact.url,
+                artifact.url,
                 headers={"User-Agent": f"DX-Band/{__version__}"},
             )
             try:
@@ -320,8 +331,8 @@ def download_update(
         total_size: int | None
         if content_length is not None:
             total_size = received + content_length
-        elif update.artifact.size > 0:
-            total_size = update.artifact.size
+        elif artifact.size > 0:
+            total_size = artifact.size
         else:
             total_size = None
 

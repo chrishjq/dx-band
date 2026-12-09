@@ -41,7 +41,7 @@ def test_language_changes_immediately_without_restart(
     assert window.brand_subtitle.text() == "Power by Siwen"
     assert window.playback_page.track_checks[TrackKind.VOCALS].label == "Vocals"
     assert window.playback_page.audience_output_button.label == "Audience"
-    assert window.playback_page.current_lyric_label.text() == "Current: —"
+    assert window.playback_page.current_lyric_label.text() == "—"
     assert window.playback_controller._web_singer_server._state["language"] == "en"
     window.playback_page.set_empty_playlist()
     translator.translate_all()
@@ -62,7 +62,7 @@ def test_language_changes_immediately_without_restart(
     assert window.brand_subtitle.text() == "大象乐队工作站"
     assert window.playback_page.track_checks[TrackKind.VOCALS].label == "人声"
     assert window.playback_page.audience_output_button.label == "观众"
-    assert window.playback_page.current_lyric_label.text() == "当前句：—"
+    assert window.playback_page.current_lyric_label.text() == "—"
     assert window.playback_page.song_label.text() == "歌词"
     assert window.playback_page.music_info_label.text() == "原KEY Fm  ·  63 BPM"
 

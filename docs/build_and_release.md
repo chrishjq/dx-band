@@ -11,9 +11,9 @@ DX Band 采用「首次完整安装 + 后续主程序轻量更新」的分发模
 | 产物类型 | 是否包含模型权重与 FFmpeg | 体积参考 | 适用场景 |
 | --- | --- | --- | --- |
 | **完整安装包（Full）** | 包含（`build/bundled-resources`） | 约 8.3 GB | 新用户首次离线安装；首次启动自动将模型释放到用户持久化目录 |
-| **主程序更新包（App-only）** | **不包含** | macOS ~800 MB / Windows ~660 MB | 老用户通过软件内「更新系统」一键升级主程序，不重复下载模型 |
+| **主程序更新包（App-only）** | **不包含** | macOS ~800 MB / Windows ~660 MB | 上传到网盘后，由软件内「检查更新」展示网盘链接供老用户下载升级 |
 
-> 平时发版本只需构建并上传 **主程序更新包（App-only）** 即可；仅当模型有变更或需要更新新用户首装包时，才需要重新打包完整安装包。
+> 平时发版本：构建 **主程序更新包（App-only）** → 上传网盘 → 在 `latest.json` 写入版本号与 `cloud_drive_url` → 上传 `latest.json` 到更新服务器。仅当模型有变更或需要更新新用户首装包时，才需要重新打包完整安装包。
 
 ---
 
@@ -149,38 +149,65 @@ $env:DX_BAND_PREPARE_MODELS = "1"
 
 ---
 
-## 7. 合并 `latest.json` 与上传到更新服务器
+## 7. 编写 `latest.json` 与上传到更新服务器
 
 默认更新地址为：`http://106.55.161.238/dxband-updates/`（服务器独立目录 `/usr/local/nginx/html/dxband-updates/`，与完整安装包目录 `/usr/local/nginx/html/dxband-releases/` 分开维护）。
 
-### 7.1 合并双平台 `latest.json`
+客户端「检查更新」只读取服务器上的 `latest.json`：比较 `version`，若有新版本则展示 `cloud_drive_url`（网盘链接）并提示「如需帮助可联系客服」。**不会**再从服务器直接下载安装包。
 
-`scripts/generate_update_manifest.py` 会在 `version` 相同时自动合并 `platforms` 字段。若 macOS 与 Windows 在不同机器上分别打包，可在汇总机器上执行：
+### 7.1 推荐：上传网盘后写入清单
 
-```bash
-# 先写入 macOS 条目
-uv run python scripts/generate_update_manifest.py \
-  --manifest dist/latest.json \
-  --version 2026.12.2.1 \
-  --platform macos-arm64 \
-  --artifact dist/DX-Band-2026.12.2.1-macos-arm64-app.zip \
-  --notes "本次更新说明"
+`latest.json` 最小示例：
 
-# 再合并 Windows 条目到同一份 latest.json
-uv run python scripts/generate_update_manifest.py \
-  --manifest dist/latest.json \
-  --version 2026.12.2.1 \
-  --platform windows-x64 \
-  --artifact out/DX-Band-2026.12.2.1-windows-x64-app.zip
+```json
+{
+  "version": "2026.12.9.1",
+  "release_notes": "本次更新说明",
+  "cloud_drive_url": "https://pan.example.com/s/xxxx"
+}
 ```
 
-### 7.2 上传顺序与回滚建议
+发布步骤：
 
-1. **先上传更新包**：将 `DX-Band-<版本号>-macos-arm64-app.zip` 和 `DX-Band-<版本号>-windows-x64-app.zip` 上传至服务器的 `/usr/local/nginx/html/dxband-updates/` 目录。
-2. **最后上传 `latest.json`**：确认 zip 上传完成后再覆盖 `/usr/local/nginx/html/dxband-updates/latest.json`，避免用户拉到清单时更新包尚未就绪。
-3. **版本保留与回滚**：
-   - 服务器只需保留最新 1 个版本即可满足所有老版本一步直达升级；
-   - 建议额外保留 **上一个版本** 的 zip 包作为备份，若新版本出现严重问题，将 `latest.json` 改回指向上一版本即可立刻回滚，确认稳定后再删除旧包。
+1. 构建 macOS / Windows 主程序更新包（App-only zip）。
+2. 将 zip 上传到网盘，拿到分享链接。
+3. 生成或更新 `latest.json`（写入版本号与网盘链接）：
+
+```bash
+uv run python scripts/generate_update_manifest.py \
+  --manifest dist/latest.json \
+  --version 2026.12.9.1 \
+  --cloud-drive-url "https://pan.example.com/s/xxxx" \
+  --notes "本次更新说明"
+```
+
+4. **最后**把 `latest.json` 上传到 `/usr/local/nginx/html/dxband-updates/latest.json`（确认网盘文件已可下载后再覆盖清单）。
+
+也可在已有清单上只改 `cloud_drive_url` / `version` 字段后上传。
+
+### 7.2 可选：附带平台元数据
+
+若仍希望在清单中记录各平台 zip 的体积与 SHA-256（不用于应用内下载），可在同一版本下合并 `platforms`：
+
+```bash
+uv run python scripts/generate_update_manifest.py \
+  --manifest dist/latest.json \
+  --version 2026.12.9.1 \
+  --platform macos-arm64 \
+  --artifact dist/DX-Band-2026.12.9.1-macos-arm64-app.zip \
+  --cloud-drive-url "https://pan.example.com/s/xxxx" \
+  --notes "本次更新说明"
+
+uv run python scripts/generate_update_manifest.py \
+  --manifest dist/latest.json \
+  --version 2026.12.9.1 \
+  --platform windows-x64 \
+  --artifact out/DX-Band-2026.12.9.1-windows-x64-app.zip
+```
+
+### 7.3 回滚建议
+
+若新版本有问题，将服务器上的 `latest.json` 改回上一版本（或清空 / 降低 `version`），客户端检查更新即不再提示该版本。
 
 ---
 

@@ -58,9 +58,35 @@ class PcmCacheService:
             pcm = np.ascontiguousarray(pcm, dtype=np.float32)
             pcm.setflags(write=False)
             aligned[track] = pcm
+        # 解码完成后立刻预热前几秒采样页。否则开播后首段混音才触发缺页/解压，
+        # 容易在歌曲已出声约 1–2 秒时打出输出欠载卡顿。
+        self._warm_playback_head(aligned, self.decoder.sample_rate_hz)
         return PcmSongData(
             sample_rate_hz=self.decoder.sample_rate_hz,
             channels=self.decoder.channels,
             canonical_frames=canonical_frames,
             tracks=aligned,
         )
+
+    @staticmethod
+    def _warm_playback_head(
+        tracks: Mapping[TrackKind, NDArray[np.float32]],
+        sample_rate_hz: int,
+        *,
+        head_seconds: float = 12.0,
+    ) -> None:
+        """Force the first head_seconds of each stem into resident memory."""
+        if sample_rate_hz <= 0 or head_seconds <= 0:
+            return
+        # stereo float32 ≈ 8 bytes/frame；按约 4 KiB 页步进取样，覆盖常见缺页粒度。
+        page_frames = max(1, 4096 // 8)
+        head_frames = max(page_frames, round(sample_rate_hz * head_seconds))
+        checksum = np.float32(0.0)
+        for pcm in tracks.values():
+            if pcm.size == 0:
+                continue
+            limit = min(len(pcm), head_frames)
+            checksum = np.float32(checksum + pcm[:limit:page_frames, 0].sum(dtype=np.float32))
+        # 阻止优化器把预热读当成死代码删掉。
+        if not np.isfinite(checksum):
+            raise RuntimeError("PCM 预热校验失败")

@@ -39,21 +39,134 @@ def test_master_volume_displays_live_percentage(qtbot: QtBot) -> None:
 def test_each_stem_has_persistent_gain_control(qtbot: QtBot) -> None:
     page = PlaybackPage()
     qtbot.addWidget(page)
-    values: list[tuple[str, float]] = []
-    page.track_gain_requested.connect(lambda track, gain: values.append((track, gain)))
+    values: list[tuple[str, str, float]] = []
+    page.track_gain_requested.connect(
+        lambda track, channel, gain: values.append((track, channel, gain))
+    )
 
+    assert page.channel_mode() == "mono"
+    assert not page.track_volume_sliders[TrackKind.GUITAR]["left"].isHidden()
+    assert page.track_volume_sliders[TrackKind.GUITAR]["right"].isHidden()
     assert set(page.track_volume_sliders) == set(TrackKind)
-    assert all(slider.singleStep() == 10 for slider in page.track_volume_sliders.values())
-    page.track_volume_sliders[TrackKind.GUITAR].setValue(54)
-    assert page.track_volume_sliders[TrackKind.GUITAR].value() == 50
-    assert page.track_volume_labels[TrackKind.GUITAR].text() == "50%"
+    assert all(
+        slider.singleStep() == 10
+        for channel_sliders in page.track_volume_sliders.values()
+        for slider in channel_sliders.values()
+    )
+    page.track_volume_sliders[TrackKind.GUITAR]["left"].setValue(54)
+    assert page.track_volume_sliders[TrackKind.GUITAR]["left"].value() == 50
+    assert page.track_volume_labels[TrackKind.GUITAR]["left"].text() == "50%"
+    assert page.track_volume_sliders[TrackKind.GUITAR]["right"].value() == 50
+    assert values[-2][0] == TrackKind.GUITAR.value
+    assert values[-2][1] == "left"
+    assert values[-2][2] == pytest.approx(-6.0206, abs=0.001)
     assert values[-1][0] == TrackKind.GUITAR.value
+    assert values[-1][1] == "right"
+    assert values[-1][2] == pytest.approx(-6.0206, abs=0.001)
+
+    page.set_channel_mode("stereo")
+    assert not page.track_volume_sliders[TrackKind.GUITAR]["right"].isHidden()
+    page.track_volume_sliders[TrackKind.GUITAR]["right"].setValue(70)
+    assert page.track_volume_sliders[TrackKind.GUITAR]["right"].value() == 70
+    assert page.track_volume_sliders[TrackKind.GUITAR]["left"].value() == 50
+    assert values[-1][1] == "right"
+    assert values[-1][2] == pytest.approx(-3.0980, abs=0.001)
+
+    page.set_track_gains_db(
+        {
+            TrackKind.GUITAR: (
+                20 * math.log10(1.25),
+                20 * math.log10(0.8),
+            )
+        }
+    )
+    assert page.track_volume_sliders[TrackKind.GUITAR]["left"].value() == 130
+    assert page.track_volume_labels[TrackKind.GUITAR]["left"].text() == "130%"
+    assert page.track_volume_sliders[TrackKind.GUITAR]["right"].value() == 80
+    assert page.track_volume_labels[TrackKind.GUITAR]["right"].text() == "80%"
+    assert len(values) == 3
+
+
+def test_switching_to_mono_collapses_left_right_gains(
+    qtbot: QtBot, tmp_path: Path
+) -> None:
+    from PySide6.QtCore import QSettings
+
+    from dxband.ui.controllers.playback_controller import PlaybackController
+    from dxband.ui.services.settings_service import SettingsService
+
+    page = PlaybackPage()
+    qtbot.addWidget(page)
+    service = SettingsService(
+        QSettings(str(tmp_path / "mono-collapse.ini"), QSettings.Format.IniFormat)
+    )
+    controller = PlaybackController(page, service)
+    controller._mix_channel_mode = "stereo"
+    controller._mix_gain_db[TrackKind.GUITAR] = (
+        0.0,
+        20 * math.log10(0.5),
+    )
+    controller._mix_metronome_gain_db = (0.0, 20 * math.log10(0.5))
+    page.set_channel_mode("stereo")
+    page.set_track_gains_db(controller._mix_gain_db)
+    page.set_metronome_gains_db(controller._mix_metronome_gain_db)
+
+    controller.apply_channel_mode("mono")
+
+    left_db, right_db = controller._mix_gain_db[TrackKind.GUITAR]
+    assert left_db == right_db
+    assert left_db == pytest.approx(-1.9382, abs=0.001)
+    assert controller._mix_metronome_gain_db[0] == controller._mix_metronome_gain_db[1]
+    assert page.track_volume_sliders[TrackKind.GUITAR]["left"].value() == 80
+    assert page.track_volume_sliders[TrackKind.GUITAR]["right"].value() == 80
+    assert page.metronome_volume_sliders["left"].value() == 80
+    assert page.metronome_volume_sliders["right"].value() == 80
+    saved = service.load_mixer_settings()
+    assert saved.channel_mode == "mono"
+    saved_left, saved_right = saved.track_gain_db[TrackKind.GUITAR]
+    assert saved_left == pytest.approx(-1.9382, abs=0.001)
+    assert saved_right == pytest.approx(-1.9382, abs=0.001)
+    controller.close()
+
+
+def test_metronome_volume_follows_channel_mode(qtbot: QtBot) -> None:
+    page = PlaybackPage()
+    qtbot.addWidget(page)
+    values: list[tuple[str, float]] = []
+    page.metronome_gain_requested.connect(
+        lambda channel, gain: values.append((channel, gain))
+    )
+
+    assert page.metronome_volume_caption.isHidden()
+    assert page.metronome_volume_sliders["left"].isHidden()
+    page.set_metronome_mode("count_in")
+    assert not page.metronome_volume_caption.isHidden()
+    assert not page.metronome_volume_sliders["left"].isHidden()
+    assert page.metronome_volume_sliders["right"].isHidden()
+    page.metronome_volume_sliders["left"].setValue(80)
+    assert page.metronome_volume_sliders["left"].value() == 80
+    assert page.metronome_volume_sliders["right"].value() == 80
+    assert len(values) == 2
+    assert values[0][0] == "left"
+    assert values[0][1] == pytest.approx(-1.9382, abs=0.001)
+    assert values[1][0] == "right"
+    assert values[1][1] == pytest.approx(-1.9382, abs=0.001)
+
+    page.set_channel_mode("stereo")
+    assert not page.metronome_volume_sliders["right"].isHidden()
+    page.metronome_volume_sliders["right"].setValue(50)
+    assert page.metronome_volume_sliders["left"].value() == 80
+    assert values[-1][0] == "right"
     assert values[-1][1] == pytest.approx(-6.0206, abs=0.001)
 
-    page.set_track_gains_db({TrackKind.GUITAR: 20 * math.log10(1.25)})
-    assert page.track_volume_sliders[TrackKind.GUITAR].value() == 130
-    assert page.track_volume_labels[TrackKind.GUITAR].text() == "130%"
-    assert len(values) == 1
+    page.set_metronome_gains_db((20 * math.log10(1.1), 20 * math.log10(0.9)))
+    assert page.metronome_volume_sliders["left"].value() == 110
+    assert page.metronome_volume_sliders["right"].value() == 90
+
+    page.set_metronome_mode("off")
+    assert page.metronome_volume_caption.isHidden()
+    assert page.metronome_volume_sliders["left"].isHidden()
+    assert page.metronome_volume_sliders["right"].isHidden()
 
 
 def test_muted_track_disables_its_volume_slider(qtbot: QtBot) -> None:
@@ -62,21 +175,27 @@ def test_muted_track_disables_its_volume_slider(qtbot: QtBot) -> None:
     values: list[tuple[str, bool]] = []
     page.track_mute_requested.connect(lambda track, muted: values.append((track, muted)))
 
+    page.set_channel_mode("stereo")
     page.set_available_tracks(set(TrackKind))
     page.set_track_mutes({TrackKind.BASS: True})
-    assert not page.track_volume_sliders[TrackKind.BASS].isEnabled()
-    assert not page.track_volume_labels[TrackKind.BASS].isEnabled()
-    assert page.track_volume_sliders[TrackKind.PIANO].isEnabled()
+    assert not page.track_volume_sliders[TrackKind.BASS]["left"].isEnabled()
+    assert not page.track_volume_sliders[TrackKind.BASS]["right"].isEnabled()
+    assert not page.track_volume_labels[TrackKind.BASS]["left"].isEnabled()
+    assert not page.track_volume_labels[TrackKind.BASS]["right"].isEnabled()
+    assert page.track_volume_sliders[TrackKind.PIANO]["left"].isEnabled()
     assert values == []
 
     page.track_checks[TrackKind.BASS].click()
-    assert page.track_volume_sliders[TrackKind.BASS].isEnabled()
-    assert page.track_volume_labels[TrackKind.BASS].isEnabled()
+    assert page.track_volume_sliders[TrackKind.BASS]["left"].isEnabled()
+    assert page.track_volume_sliders[TrackKind.BASS]["right"].isEnabled()
+    assert page.track_volume_labels[TrackKind.BASS]["left"].isEnabled()
+    assert page.track_volume_labels[TrackKind.BASS]["right"].isEnabled()
     assert values == [(TrackKind.BASS.value, False)]
 
     page.set_available_tracks(set(TrackKind) - {TrackKind.PIANO})
     page.set_track_mutes({TrackKind.PIANO: False})
-    assert not page.track_volume_sliders[TrackKind.PIANO].isEnabled()
+    assert not page.track_volume_sliders[TrackKind.PIANO]["left"].isEnabled()
+    assert not page.track_volume_sliders[TrackKind.PIANO]["right"].isEnabled()
 
 
 def test_playback_bpm_uses_song_tempo_and_resets_on_song_change(qtbot: QtBot) -> None:

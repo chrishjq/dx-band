@@ -154,8 +154,15 @@ QLabel#volumeValue {
     min-width: 38px;
 }
 
+QLabel#channelLabel {
+    color: #8994a3;
+    font-family: "Menlo", monospace;
+    font-size: 11px;
+}
+
 QLabel#volumeLabel:disabled,
-QLabel#volumeValue:disabled {
+QLabel#volumeValue:disabled,
+QLabel#channelLabel:disabled {
     color: #59616d;
 }
 
@@ -189,15 +196,15 @@ QProgressBar#settingsDownloadProgress::chunk {
 
 QLabel#currentLyric {
     color: #f4c34d;
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
-    padding: 2px 0;
+    padding: 0;
 }
 
 QLabel#nextLyric {
     color: #909aa8;
-    font-size: 14px;
-    padding: 2px 0;
+    font-size: 13px;
+    padding: 0;
 }
 
 QListWidget#primaryNavigation {
@@ -611,6 +618,36 @@ QPushButton[role="tableActionDanger"]:hover {
 QPushButton[role="tableActionDanger"]:pressed {
     background-color: #241518;
     border-color: #5c2e34;
+}
+
+QPushButton#channelModeButton:checked {
+    color: #eef5ff;
+    background-color: #21406b;
+    border-color: #3766a6;
+}
+
+QPushButton#metronomeButton[metronomeMode="count_in"] {
+    color: #efe7ff;
+    background-color: #2a2140;
+    border-color: #8b6fd6;
+}
+
+QPushButton#metronomeButton[metronomeMode="count_in"]:hover {
+    color: #ffffff;
+    background-color: #352a52;
+    border-color: #a78bfa;
+}
+
+QPushButton#metronomeButton[metronomeMode="full"] {
+    color: #e6fff0;
+    background-color: #1c3226;
+    border-color: #3fa66a;
+}
+
+QPushButton#metronomeButton[metronomeMode="full"]:hover {
+    color: #ffffff;
+    background-color: #244033;
+    border-color: #58c978;
 }
 
 QPushButton[role="lock"] {

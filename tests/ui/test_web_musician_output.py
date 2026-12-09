@@ -1166,14 +1166,16 @@ def test_musician_low_octave_dots_keep_duration_lines_aligned(qtbot: QtBot) -> N
             lambda: (data := read_lines()) is not None
             and data["bars"] == 4
             and len(data["first"]) >= 4
-            and len(data["second"]) >= 2
+            and len(data["second"]) >= 2,
+            timeout=10000,
         )
         data = read_lines()
         assert data is not None
         assert len(data["lowDots"]) == 2
         assert max(data["first"]) - min(data["first"]) < 1
         assert max(data["second"]) - min(data["second"]) < 1
-        assert min(data["first"]) - max(data["lowDots"]) >= 2
+        # Low octave dots sit below the duration underlines (减时线), not between digit and line.
+        assert min(data["lowDots"]) - max(data["first"]) >= 2
         assert data["accidentals"] and all(
             accidental["above"] and accidental["left"] for accidental in data["accidentals"]
         )

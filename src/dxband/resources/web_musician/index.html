@@ -940,15 +940,19 @@
         const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--font-scale')) || 1;
         scope.querySelectorAll('.bar-grid').forEach((grid) => {
           grid.querySelectorAll('.melody-beam-line').forEach((line) => line.remove());
+          grid.querySelectorAll('.melody-octave.down').forEach((dots) => {
+            dots.style.removeProperty('top');
+          });
           const gridBounds = grid.getBoundingClientRect();
           const timedNotes = Array.from(grid.querySelectorAll('.melody-note[data-duration16ths]'));
+          // Duration underlines sit under the digits; low octave dots go below those lines.
           const contentBottom = Math.max(...timedNotes.map((note) => {
-            const lowerDots = note.querySelector('.melody-octave.down');
-            return (lowerDots || note).getBoundingClientRect().bottom;
-          }));
+            const number = note.querySelector('.melody-number') || note;
+            return number.getBoundingClientRect().bottom;
+          }), gridBounds.top);
+          const beamBottomByNote = new Map();
           const drawRun = (run, level) => {
             if (!run.length) return;
-            // Keep every duration line in this score row below its lowest octave dot.
             const left = run[0].getBoundingClientRect().left - gridBounds.left;
             const right = run[run.length - 1].getBoundingClientRect().right - gridBounds.left;
             const line = document.createElement('span'); line.className = 'melody-beam-line';
@@ -956,9 +960,14 @@
             if (run.some((note) => note.classList.contains('melody-rest'))) line.classList.add('rest-beam');
             if (run.some((note) => note.classList.contains('needs-review'))) line.classList.add('needs-review');
             const inset = Math.min(3 * scale, Math.max(0, (right - left - 6) / 2));
+            const top = contentBottom - gridBounds.top + (level === 2 ? 8 : 4) * scale;
             line.style.left = `${left + inset}px`; line.style.width = `${right - left - inset * 2}px`;
-            line.style.top = `${contentBottom - gridBounds.top + (level === 2 ? 8 : 4) * scale}px`;
+            line.style.top = `${top}px`;
             grid.appendChild(line);
+            const beamBottom = gridBounds.top + top;
+            run.forEach((note) => {
+              beamBottomByNote.set(note, Math.max(beamBottomByNote.get(note) || 0, beamBottom));
+            });
           };
           grid.querySelectorAll('.melody-group').forEach((group) => {
             const notes = Array.from(group.querySelectorAll('.melody-note[data-duration16ths]'));
@@ -983,6 +992,14 @@
               });
               flush();
             });
+          });
+          grid.querySelectorAll('.melody-note').forEach((note) => {
+            const dots = note.querySelector('.melody-octave.down');
+            const beamBottom = beamBottomByNote.get(note);
+            if (!dots || beamBottom == null) return;
+            const pitch = note.querySelector('.melody-pitch') || note;
+            const gap = 2 * scale;
+            dots.style.top = `${beamBottom - pitch.getBoundingClientRect().top + gap}px`;
           });
         });
       };

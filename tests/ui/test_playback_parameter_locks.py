@@ -141,7 +141,7 @@ def test_musician_output_does_not_analyze_missing_chords(
     controller.close()
 
 
-def test_guide_beats_require_visible_musician_output(
+def test_guide_beats_follow_metronome_mode_without_musician_output(
     qtbot: QtBot,
     tmp_path: Path,
     package_factory: Callable[[], Path],
@@ -180,26 +180,18 @@ def test_guide_beats_require_visible_musician_output(
     controller._engine = engine
 
     controller._sync_beat_prompt()
-    assert not engine._guide_enabled
-    assert controller.screen_manager._guide_countdown == (0, 0)
-
-    musician = MusicianWidget()
-    qtbot.addWidget(musician)
-    musician.show()
-    controller.screen_manager.musician_window = musician
-    controller._musician_output_state_changed(True)
     assert engine._guide_enabled
     assert engine._count_in_start_frame == -2_600
     assert engine._count_in_target_frame == 1_400
     assert controller.screen_manager._guide_countdown == (8, 8)
 
-    controller._set_singer_beat_lights_visible(False)
-    assert engine._guide_enabled
-
-    musician.hide()
-    controller._musician_output_state_changed(False)
+    controller.apply_metronome_mode("off")
     assert not engine._guide_enabled
     assert controller.screen_manager._guide_countdown == (0, 0)
+
+    controller.apply_metronome_mode("count_in")
+    assert engine._guide_enabled
+    assert controller.screen_manager._guide_countdown == (8, 8)
     controller.close()
 
 
