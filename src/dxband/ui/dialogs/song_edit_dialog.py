@@ -31,6 +31,11 @@ from dxband.models.chord import ChordTimeline
 from dxband.models.drum import DrumScoreDocument
 from dxband.models.lyric import LyricsDocument
 from dxband.models.melody import MelodyDocument
+from dxband.ui.creation_progress import (
+    CreationProgressTracker,
+    REANALYSIS_STAGE_SPECS,
+    format_elapsed_duration,
+)
 from dxband.ui.dialogs.chord_edit_dialog import ChordEditDialog
 from dxband.ui.dialogs.lyric_review_dialog import (
     LyricReviewDialog,
@@ -38,7 +43,11 @@ from dxband.ui.dialogs.lyric_review_dialog import (
 )
 from dxband.ui.page_layout import set_button_icon
 from dxband.ui.public_messages import public_message
-from dxband.ui.widgets.analysis_progress import analysis_progress
+from dxband.ui.widgets.analysis_progress import (
+    analysis_progress,
+    set_analysis_progress_indeterminate,
+    set_analysis_progress_percent,
+)
 from dxband.ui.widgets.beat_calibration_widget import BeatCalibrationWidget
 
 
@@ -122,8 +131,10 @@ class SongEditDialog(QDialog):
             beat_times_ms=musical.beat_times_ms,
             downbeat_times_ms=musical.downbeat_times_ms,
             beats_per_bar=musical.beats_per_bar,
+            melody=package.melody,
         )
         self.chord_editor.lyrics_changed.connect(self._apply_beat_lyrics)
+        self.chord_editor.seek_requested.connect(self._seek_preview_to_ms)
         self.metadata_panel = QFrame(self)
         self.metadata_panel.setObjectName("editorPanel")
         metadata_row = QHBoxLayout(self.metadata_panel)
@@ -148,6 +159,10 @@ class SongEditDialog(QDialog):
         metadata_row.addWidget(self.reanalyze_button)
         self.analysis_progress = analysis_progress(self.metadata_panel)
         metadata_row.addWidget(self.analysis_progress)
+        self.progress_meta_label = QLabel("", self.metadata_panel)
+        self.progress_meta_label.setObjectName("timeDisplay")
+        self.progress_meta_label.hide()
+        metadata_row.addWidget(self.progress_meta_label)
         root.addWidget(self.metadata_panel)
 
         self.preview_panel = self.lyric_editor.preview_panel
@@ -205,6 +220,10 @@ class SongEditDialog(QDialog):
         self._lyrics_running = False
         self._beat_running = False
         self._pending_save_after_rhythm = False
+        self._progress_tracker = CreationProgressTracker(stage_specs=REANALYSIS_STAGE_SPECS)
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(500)
+        self._progress_timer.timeout.connect(self._tick_analysis_progress)
         self.chord_editor.status_changed.connect(self.show_status)
         self.lyric_editor.analysis_running_changed.connect(self._set_music_running)
         self.chord_editor.analysis_running_changed.connect(self._set_chord_running)
@@ -219,10 +238,46 @@ class SongEditDialog(QDialog):
         if self._music_running or self._chord_running or self._lyrics_running:
             return
         self._lyrics_running = True
+        self._start_percent_progress()
         self._update_save_state()
         self.show_status("正在重新分析节奏、KEY、和弦和歌词字词时间……")
         self._sync_chord_context()
         self.full_reanalysis_requested.emit()
+
+    def enter_reanalysis_stage(self, message: str) -> None:
+        if not self._lyrics_running or not self._progress_tracker.running:
+            return
+        self._progress_tracker.enter_stage(message)
+        self.show_status(message)
+        self._sync_progress_display()
+
+    def _start_percent_progress(self) -> None:
+        self._progress_tracker.start()
+        set_analysis_progress_percent(self.analysis_progress, 0)
+        self._progress_timer.start()
+        self._sync_progress_display()
+
+    def _stop_percent_progress(self, *, completed: bool = False) -> None:
+        was_tracking = self._progress_timer.isActive() or self._progress_tracker.running
+        self._progress_timer.stop()
+        if was_tracking:
+            self._progress_tracker.stop(completed=completed)
+        set_analysis_progress_indeterminate(self.analysis_progress)
+        self.progress_meta_label.hide()
+
+    def _tick_analysis_progress(self) -> None:
+        self._progress_tracker.tick()
+        self._sync_progress_display()
+
+    def _sync_progress_display(self) -> None:
+        percent = self._progress_tracker.percent
+        set_analysis_progress_percent(self.analysis_progress, percent)
+        if self._progress_tracker.has_elapsed:
+            elapsed_text = format_elapsed_duration(self._progress_tracker.elapsed_seconds)
+            self.progress_meta_label.setText(f"{percent}% · 已耗时 {elapsed_text}")
+        else:
+            self.progress_meta_label.setText(f"{percent}%")
+        self.progress_meta_label.show()
 
     def apply_full_reanalysis(
         self,
@@ -247,7 +302,7 @@ class SongEditDialog(QDialog):
             downbeat_times_ms=score.downbeat_times_ms,
             beats_per_bar=score.beats_per_bar,
         )
-        self.chord_editor.apply_reanalysis(score.chords)
+        self.chord_editor.apply_reanalysis(score.chords, melody=melody)
         self._reanalyzed_melody = melody
         self._reanalyzed_drums = drums
         self._reanalyzed_bass = bass
@@ -255,6 +310,7 @@ class SongEditDialog(QDialog):
 
     def show_full_reanalysis_error(self, message: str) -> None:
         self._lyrics_running = False
+        self._stop_percent_progress()
         self._update_save_state()
         self.show_status(f"重新分析失败：{message}")
 
@@ -275,10 +331,12 @@ class SongEditDialog(QDialog):
             self.show_status(f"字词时间对齐失败：{exc}")
         finally:
             self._lyrics_running = False
+            self._stop_percent_progress(completed=True)
             self._update_save_state()
 
     def show_lyric_timing_analysis_error(self, message: str) -> None:
         self._lyrics_running = False
+        self._stop_percent_progress()
         self._update_save_state()
         self.show_status(f"字词时间识别失败：{message}")
 
@@ -301,6 +359,11 @@ class SongEditDialog(QDialog):
             beat_times_ms=beat_times_ms,
             downbeat_times_ms=downbeat_times_ms,
             beats_per_bar=beats_per_bar,
+            melody=(
+                self._reanalyzed_melody
+                if self._reanalyzed_melody is not None
+                else (self.chord_editor.melody or self.package.melody)
+            ),
         )
 
     def _apply_beat_lyrics(self, document: LyricsDocument) -> None:
@@ -321,6 +384,11 @@ class SongEditDialog(QDialog):
     def _preview_position_changed(self, position_ms: int) -> None:
         if self.tabs.currentIndex() == 1:
             self.chord_editor.set_position_ms(position_ms)
+
+    def _seek_preview_to_ms(self, position_ms: int) -> None:
+        clamped = max(0, min(position_ms, self.package.config.duration_ms))
+        self.player.seek_ms(clamped)
+        self.chord_editor.set_position_ms(clamped)
 
     def _set_music_running(self, running: bool) -> None:
         self._music_running = running
@@ -391,6 +459,7 @@ class SongEditDialog(QDialog):
         self._reanalyzed_melody = rebar_melody_document(
             base_melody, calibration, self.package.config.duration_ms
         )
+        self._sync_chord_context()
         self.beat_calibrator.mark_applied()
 
     def apply_rhythm_reanalysis(
@@ -426,7 +495,20 @@ class SongEditDialog(QDialog):
         self.save_button.setEnabled(not running)
         self.reanalyze_button.setEnabled(not running)
         self.reanalyze_button.setText("分析中…" if running else "重新分析全部")
-        self.analysis_progress.setVisible(running)
+        if self._lyrics_running and self._progress_tracker.running:
+            self.analysis_progress.setVisible(True)
+            self.progress_meta_label.setVisible(True)
+        elif running:
+            if self._progress_timer.isActive() or self._progress_tracker.running:
+                self._stop_percent_progress()
+            set_analysis_progress_indeterminate(self.analysis_progress)
+            self.analysis_progress.setVisible(True)
+            self.progress_meta_label.hide()
+        else:
+            if self._progress_timer.isActive() or self._progress_tracker.running:
+                self._stop_percent_progress()
+            self.analysis_progress.hide()
+            self.progress_meta_label.hide()
 
     def _save(self) -> None:
         if not self.save_button.isEnabled():
@@ -483,9 +565,15 @@ class SongEditDialog(QDialog):
                 (pending_calibration, self._reanalyzed_melody)
             )
             return
+        edited_melody = self.chord_editor.melody
+        changed_melody = (
+            edited_melody
+            if edited_melody is not None and edited_melody != self.package.melody
+            else self._reanalyzed_melody
+        )
         self.saved.emit(SongEditResult(
             lyrics=lyrics, chords=changed_chords,
-            melody=self._reanalyzed_melody,
+            melody=changed_melody,
             drums=self._reanalyzed_drums,
             bass=self._reanalyzed_bass,
         ))

@@ -9,6 +9,7 @@ from pytestqt.qtbot import QtBot
 from dxband.lyrics.instrumental_markers import with_instrumental_markers
 from dxband.models.chord import ChordSegment, ChordTimeline
 from dxband.models.lyric import LyricLine, LyricsDocument, WordTiming
+from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyNote
 from dxband.ui.dialogs.chord_edit_dialog import ChordEditDialog
 
 
@@ -1017,3 +1018,112 @@ def test_editing_carried_chord_starts_a_change_on_that_bar(qtbot: QtBot) -> None
         (0, 4_000, "C:maj"),
         (4_000, 8_000, "F:maj"),
     ]
+
+
+def test_jianpu_mode_activates_with_melody_bars_and_supports_edits(qtbot: QtBot) -> None:
+    document = LyricsDocument(
+        schema_version=1,
+        title="测试歌曲",
+        language="zh-CN",
+        timing_mode="word",
+        lines=[
+            LyricLine(
+                id="line-0001",
+                start_ms=0,
+                end_ms=1500,
+                text="想你",
+                words=[
+                    WordTiming(text="想", start_ms=0, end_ms=500),
+                    WordTiming(text="你", start_ms=1000, end_ms=1500),
+                ],
+            )
+        ],
+    )
+    melody = MelodyDocument(
+        schema_version=1,
+        tonic_midi=62,
+        coverage_end_ms=2000,
+        bars=[
+            MelodyBar(
+                start_ms=0,
+                end_ms=2000,
+                beat_times_ms=[0, 500, 1000, 1500],
+                start_16th=0,
+                end_16th=16,
+            )
+        ],
+        notes=[
+            MelodyNote(
+                start_ms=0,
+                end_ms=500,
+                midi=66,
+                source="vocals",
+                lyric_line_id="line-0001",
+                lyric_character_index=0,
+                start_16th=0,
+                duration_16ths=4,
+            ),
+            MelodyNote(
+                start_ms=1000,
+                end_ms=1500,
+                midi=69,
+                source="vocals",
+                lyric_line_id="line-0001",
+                lyric_character_index=1,
+                start_16th=8,
+                duration_16ths=4,
+            ),
+            MelodyNote(
+                start_ms=1500,
+                end_ms=2000,
+                midi=71,
+                source="vocals",
+                start_16th=12,
+                duration_16ths=4,
+            ),
+        ],
+        chords=[MelodyChord(at_ms=0, chord="D:maj", start_16th=0)],
+    )
+    dialog = ChordEditDialog(
+        ChordTimeline(segments=[ChordSegment(start_ms=0, end_ms=2000, chord="D:maj")]),
+        document,
+        "测试歌曲",
+        "D",
+        2000,
+        initial_mode="degree",
+        melody=melody,
+    )
+    qtbot.addWidget(dialog)
+
+    assert dialog._uses_jianpu_editor() is True
+    assert dialog.lyrics_scroll.isHidden() is True
+    assert dialog.shift_lyrics_left_button.isHidden() is False
+
+    # Move chord to empty beat 1
+    assert dialog.jianpu_editor.move_chord(0, 1)[0] is True
+    assert dialog.timeline.segments[0].start_ms == 500
+    assert dialog.melody is not None
+    assert dialog.melody.chords[0].at_ms == 500
+
+    # Shift ["想", "你"] right by +1 -> skips rest slot 1, lands on 1000ms and 1500ms
+    assert dialog.jianpu_editor.state is not None
+    unit_ids = [u.unit_id for u in dialog.jianpu_editor.state.lyric_units]
+    assert dialog.jianpu_editor.shift_lyrics(unit_ids, 1)[0] is True
+    assert dialog.document.lines[0].words[0].start_ms == 1000
+    assert dialog.document.lines[0].words[1].start_ms == 1500
+
+    # Undo restores lyric position
+    assert dialog.jianpu_editor.undo() is True
+    assert dialog.document.lines[0].words[0].start_ms == 0
+
+    # Switching mode updates jianpu_editor.mode
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("chord"))
+    assert dialog.jianpu_editor.mode == "chord"
+
+    # apply_reanalysis(new_timeline) updates jianpu_editor.state chords immediately
+    dialog.apply_reanalysis(
+        ChordTimeline(segments=[ChordSegment(start_ms=0, end_ms=2000, chord="G:maj")])
+    )
+    assert dialog.jianpu_editor.state is not None
+    assert dialog.jianpu_editor.state.beats[0].chord == "G:maj"
+    dialog.close()

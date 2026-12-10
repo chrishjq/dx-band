@@ -143,6 +143,42 @@ def test_singer_display_options_are_visible_by_default_and_persisted(
     )
 
 
+def test_cue_channel_targets_are_persisted(tmp_path: Path) -> None:
+    path = tmp_path / "cue-channel.ini"
+    service = SettingsService(QSettings(str(path), QSettings.Format.IniFormat))
+    settings = ApplicationSettings(
+        library_root=tmp_path,
+        audio_output_device=2,
+        audience_screen_fingerprint="",
+        singer_screen_fingerprint="",
+        audience_offset_ms=0,
+        singer_offset_ms=150,
+        cue_audio_output_device="left",
+    )
+    service.save(settings)
+
+    reopened = SettingsService(QSettings(str(path), QSettings.Format.IniFormat))
+    assert reopened.load().cue_audio_output_device == "left"
+
+    service.save(
+        ApplicationSettings(
+            library_root=tmp_path,
+            audio_output_device=2,
+            audience_screen_fingerprint="",
+            singer_screen_fingerprint="",
+            audience_offset_ms=0,
+            singer_offset_ms=150,
+            cue_audio_output_device="right",
+        )
+    )
+    assert (
+        SettingsService(QSettings(str(path), QSettings.Format.IniFormat))
+        .load()
+        .cue_audio_output_device
+        == "right"
+    )
+
+
 def test_mixer_settings_are_persisted(tmp_path: Path) -> None:
     settings = QSettings(str(tmp_path / "stage.ini"), QSettings.Format.IniFormat)
     service = SettingsService(settings)

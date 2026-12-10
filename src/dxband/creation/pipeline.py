@@ -159,6 +159,7 @@ class CreationPipeline:
             music = read_beat_led_analysis(
                 score_dir, beat_dir / "beat_this.json", job.duration_ms,
                 job.original_source_sha256, solo_output=solo_dir,
+                vocals_path=job.stem_paths.get("vocals"),
             )
             job.score_output_dir = score_dir
             job.solo_score_output_dir = solo_dir

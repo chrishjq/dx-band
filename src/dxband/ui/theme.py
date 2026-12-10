@@ -626,12 +626,6 @@ QPushButton[role="tableActionDanger"]:pressed {
     border-color: #5c2e34;
 }
 
-QPushButton#channelModeButton:checked {
-    color: #eef5ff;
-    background-color: #21406b;
-    border-color: #3766a6;
-}
-
 QPushButton#metronomeButton[metronomeMode="count_in"] {
     color: #efe7ff;
     background-color: #2a2140;

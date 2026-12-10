@@ -232,9 +232,7 @@ class MainWindow(QMainWindow):
         if previous_output_device is not None and settings.audio_output_device is None:
             self.settings_page.show_status("原音频输出设备已断开，已切换为系统默认设备")
         mixer_settings = self.settings_service.load_mixer_settings()
-        self.settings_page.set_channel_mode(mixer_settings.channel_mode)
         self.settings_page.set_mixer_routing(mixer_settings)
-        self.playback_page.set_channel_mode(mixer_settings.channel_mode)
         self.playback_page.set_metronome_mode(
             self.settings_service.load_metronome_mode()
         )
@@ -279,7 +277,6 @@ class MainWindow(QMainWindow):
         self.playback_page.set_loop_playlist(self.settings_service.load_loop_playlist())
         self.settings_page.save_requested.connect(self._save_settings)
         self.settings_page.language_changed.connect(self._save_language)
-        self.settings_page.channel_mode_changed.connect(self._channel_mode_changed)
         self.settings_page.mixer_routing_changed.connect(self._mixer_routing_changed)
         self.playback_page.background_video_settings_changed.connect(
             self._background_video_settings_changed
@@ -985,7 +982,9 @@ class MainWindow(QMainWindow):
             updated = replace(updated, audio_output_device=None)
 
         cue_selected = updated.cue_audio_output_device
-        if cue_preferred_name is not None:
+        if cue_selected in {"left", "right"}:
+            pass
+        elif cue_preferred_name is not None:
             cue_match = next(
                 (device for device in devices if device.name == cue_preferred_name),
                 None,
@@ -995,7 +994,7 @@ class MainWindow(QMainWindow):
                     updated = replace(updated, cue_audio_output_device=cue_match.index)
             elif cue_selected is not None:
                 updated = replace(updated, cue_audio_output_device=None)
-        elif cue_selected is not None and not any(
+        elif isinstance(cue_selected, int) and not any(
             device.index == cue_selected for device in devices
         ):
             updated = replace(updated, cue_audio_output_device=None)
@@ -1073,18 +1072,6 @@ class MainWindow(QMainWindow):
         self.settings_page.show_status("语言已切换")
         if self._translator is not None:
             self._translator.set_language(language)
-
-    def _channel_mode_changed(self, mode: str) -> None:
-        previous = self.settings_service.load_mixer_settings().channel_mode
-        try:
-            self.playback_controller.apply_channel_mode(mode)
-        except Exception as exc:
-            self.settings_page.set_channel_mode(previous)
-            self.playback_page.set_channel_mode(previous)
-            self.settings_page.show_status(f"保存声道模式失败：{exc}")
-            return
-        label = "立体声" if mode == "stereo" else "单声道"
-        self.settings_page.show_status(f"声道模式已切换为{label}")
 
     def _background_video_settings_changed(self, value: object) -> None:
         if not isinstance(value, BackgroundVideoSettings):

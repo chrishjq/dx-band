@@ -10,7 +10,7 @@
 | `instruments/bass-clef.svg`、`instruments/piano-keys.svg` | 2 | DX Band 自绘；见 `instruments/NOTICE.md`，随项目自研素材公开。 |
 | `background_videos/*.mp4` | 3 | 项目所有者确认原创的观众屏预设循环背景视频；保留程序使用的原文件名。 |
 | `fonts/audience/{longcang,mashanzheng,zcoolqingkehuangyou,zcoolxiaowei}/` | 4 款字体及各自 `OFL.txt` | Google Fonts 上游 SIL OFL 1.1；保留每款字体原许可证。`fonts/audience/README.md` 记录来源。 |
-| `web_musician/index.html`、`web_singer/index.html`、`raw_score_preview/index.html` | 3 | DX Band 自研页面，带 GPL-3.0-only SPDX 声明。 |
+| `web_musician/index.html`、`web_singer/index.html`、`raw_score_preview/index.html`、`jianpu_editor/index.html` | 4 | DX Band 自研页面，带 GPL-3.0-only SPDX 声明。 |
 | `web_musician/vendor/jianpurender/` | 3 | 官方 `jianpurender@1.8.1` 的 JS、Apache-2.0 `LICENSE`、`NOTICE`；JS 与许可证已核对为上游原件。 |
 
-加上各目录中的许可证、署名文件及 `fonts/audience/README.md`，程序资源目录共 63 个文件。README 使用的界面截图、项目客服二维码和精简演示视频位于 `docs/assets/`，来源与用途见 [LICENSING.md](../LICENSING.md)。本仓库仅收录已登记的三段原创预设背景视频和一段精简演示视频；不收录模型权重、用户歌曲音频或客户资料。
+加上各目录中的许可证、署名文件及 `fonts/audience/README.md`，程序资源目录共 64 个文件。README 使用的界面截图、项目客服二维码和精简演示视频位于 `docs/assets/`，来源与用途见 [LICENSING.md](../LICENSING.md)。本仓库仅收录已登记的三段原创预设背景视频和一段精简演示视频；不收录模型权重、用户歌曲音频或客户资料。

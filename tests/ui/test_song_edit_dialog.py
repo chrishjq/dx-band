@@ -12,7 +12,7 @@ from dxband.constants import TrackKind
 from dxband.creation.package_validator import SongPackage, SongPackageValidator
 from dxband.models.chord import ChordSegment, ChordTimeline
 from dxband.models.lyric import WordTiming
-from dxband.models.melody import MelodyBar, MelodyDocument, MelodyNote
+from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyNote
 from dxband.models.song import MusicalConfig
 from dxband.ui.dialogs.song_edit_dialog import SongEditDialog, SongEditResult
 
@@ -24,6 +24,9 @@ class FakeTransport:
 
     def pause(self) -> None:
         self.paused = True
+
+    def seek_ms(self, position_ms: int) -> None:
+        self.position = position_ms
 
     def position_ms(self) -> int:
         return self.position
@@ -113,9 +116,20 @@ def test_song_edit_workspace_has_two_tabs_and_shared_loading_style(
     assert lyric_timing_requests == []
     assert not dialog.save_button.isEnabled()
     assert not dialog.analysis_progress.isHidden()
+    assert dialog.analysis_progress.minimum() == 0
+    assert dialog.analysis_progress.maximum() == 100
+    assert dialog.analysis_progress.value() == 0
+    assert not dialog.progress_meta_label.isHidden()
+    assert dialog.progress_meta_label.text().startswith("0%")
+    dialog.enter_reanalysis_stage("正在生成整曲简谱")
+    assert dialog.analysis_progress.value() == 8
+    assert dialog.progress_meta_label.text().startswith("8%")
+    assert "正在生成整曲简谱" in dialog.status_label.text()
     dialog.show_full_reanalysis_error("test")
     assert dialog.save_button.isEnabled()
     assert dialog.analysis_progress.isHidden()
+    assert dialog.progress_meta_label.isHidden()
+    assert dialog.analysis_progress.maximum() == 0
 
     labels = {label.text() for label in dialog.findChildren(QLabel)}
     assert "歌曲信息和节奏" in labels
@@ -380,3 +394,88 @@ def test_save_keeps_visible_lyrics_after_cut_without_paste(
     assert len(results) == 1
     assert removed not in results[0].lyrics.document.lines[0].text
     assert results[0].lyrics.document.lines[0].text != original
+
+
+def test_song_edit_jianpu_chord_and_lyric_changes_save_to_result(
+    qtbot: QtBot, package_factory: Callable[[], Path]
+) -> None:
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    musical = package.config.musical.model_copy(
+        update={
+            "original_key": "D",
+            "bpm": 120,
+            "beat_times_ms": list(range(0, 10_000, 500)),
+            "downbeat_times_ms": list(range(0, 10_000, 2_000)),
+            "beats_per_bar": 4,
+        }
+    )
+    melody = MelodyDocument(
+        schema_version=1,
+        tonic_midi=62,
+        coverage_end_ms=4_000,
+        bars=[
+            MelodyBar(
+                start_ms=0,
+                end_ms=2_000,
+                beat_times_ms=[0, 500, 1_000, 1_500],
+                start_16th=0,
+                end_16th=16,
+            ),
+            MelodyBar(
+                start_ms=2_000,
+                end_ms=4_000,
+                beat_times_ms=[2_000, 2_500, 3_000, 3_500],
+                start_16th=16,
+                end_16th=32,
+            ),
+        ],
+        notes=[
+            MelodyNote(
+                start_ms=0,
+                end_ms=500,
+                midi=66,
+                source="vocals",
+                start_16th=0,
+                duration_16ths=4,
+            )
+        ],
+        chords=[MelodyChord(at_ms=0, chord="D:maj", start_16th=0)],
+    )
+    package = SongPackage(
+        root=package.root,
+        config=package.config.model_copy(update={"musical": musical}),
+        lyrics=package.lyrics,
+        chords=ChordTimeline(segments=[ChordSegment(start_ms=0, end_ms=4_000, chord="D:maj")]),
+        melody=melody,
+    )
+    dialog = SongEditDialog(package, FakeTransport(), "degree")  # type: ignore[arg-type]
+    qtbot.addWidget(dialog)
+    results: list[SongEditResult] = []
+    dialog.saved.connect(results.append)
+    dialog.tabs.setCurrentIndex(1)
+
+    assert dialog.chord_editor.jianpu_editor.edit_chord(1, "5")[0] is True
+    dialog.save_button.click()
+
+    assert len(results) == 1
+    assert results[0].chords is not None
+    assert len(results[0].chords.segments) == 2
+    assert results[0].chords.segments[1].chord == "A:maj"
+    assert results[0].melody is not None
+    assert len(results[0].melody.chords) == 2
+    assert results[0].melody.chords[1].chord == "A:maj"
+    dialog.close()
+
+
+def test_song_edit_jianpu_click_to_seek_moves_player(
+    qtbot: QtBot, package_factory: Callable[[], Path]
+) -> None:
+    package = SongPackageValidator().validate(package_factory(), verify_media=False)
+    player = FakeTransport()
+    dialog = SongEditDialog(package, player, "degree")  # type: ignore[arg-type]
+    qtbot.addWidget(dialog)
+
+    dialog.chord_editor.seek_requested.emit(1500)
+
+    assert player.position == 1500
+    dialog.close()

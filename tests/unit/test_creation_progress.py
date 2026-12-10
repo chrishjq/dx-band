@@ -4,6 +4,7 @@
 from dxband.ui.creation_progress import (
     CREATION_STAGE_SPECS,
     CreationProgressTracker,
+    REANALYSIS_STAGE_SPECS,
     format_elapsed_duration,
 )
 
@@ -136,3 +137,21 @@ def test_stop_freezes_elapsed_time_and_start_resets_for_new_run() -> None:
     assert tracker.running
     assert tracker.elapsed_seconds == 0.0
     assert tracker.percent == 0
+
+
+def test_reanalysis_progress_tracker_is_monotonic_across_stages() -> None:
+    clock = FakeClock()
+    tracker = CreationProgressTracker(clock=clock, stage_specs=REANALYSIS_STAGE_SPECS)
+    tracker.start()
+
+    percentages: list[int] = [tracker.percent]
+    for spec in REANALYSIS_STAGE_SPECS:
+        tracker.enter_stage(spec.prefix)
+        percentages.append(tracker.percent)
+        clock.advance(5.0)
+        tracker.tick()
+        percentages.append(tracker.percent)
+
+    assert percentages[0] == 0
+    assert percentages[-1] == 100
+    assert percentages == sorted(percentages)

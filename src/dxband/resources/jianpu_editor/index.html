@@ -1,0 +1,1200 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 DX Band -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DX Band 简谱和弦歌词编辑器</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --ink: #1a1d24;
+      --muted: #6b7280;
+      --barline: #4b5563;
+      --lyric-band: #f8f6db;
+      --accent: #2563eb;
+      --accent-soft: #dbeafe;
+      --danger: #dc2626;
+      --danger-soft: #fee2e2;
+      --playback: #b7d4ff;
+      font-family: "PingFang SC", "Microsoft YaHei", Inter, ui-sans-serif, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      padding: 16px 20px 36px;
+    }
+    .score {
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+      width: 100%;
+    }
+    .empty-state {
+      padding: 48px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .score-row {
+      position: relative;
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      align-items: stretch;
+      gap: 4px;
+      padding-bottom: 6px;
+    }
+    .row-bar-number {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding-right: 4px;
+      padding-top: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .row-body {
+      position: relative;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .bars-grid {
+      display: grid;
+      grid-template-columns: repeat(var(--bar-columns, 3), minmax(0, 1fr));
+      align-items: stretch;
+      border-right: 1.5px solid var(--barline);
+    }
+    .bar-measure {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(var(--beat-columns, 4), minmax(0, 1fr));
+      border-left: 1.5px solid var(--barline);
+      padding: 0 6px;
+      min-width: 0;
+    }
+    .bar-section-badge {
+      position: absolute;
+      top: -16px;
+      left: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #475569;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .beat-cell {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-width: 0;
+      padding: 0 3px;
+    }
+    .chord-slot {
+      width: 100%;
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 6px;
+    }
+    .chord-box {
+      position: relative;
+      min-width: 34px;
+      max-width: 100%;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1;
+      transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+    }
+    .chord-box.filled {
+      border: 1.5px solid #2b2f36;
+      background: #ffffff;
+      color: #111827;
+      cursor: move;
+    }
+    .chord-box.filled:hover {
+      border-color: #111827;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, .12);
+    }
+    .chord-box.empty {
+      border: 1.2px dashed #6b7280;
+      background: rgba(255, 255, 255, .6);
+      color: transparent;
+      cursor: pointer;
+    }
+    .chord-box.empty:hover {
+      border-color: var(--accent);
+      background: #f0f7ff;
+    }
+    .chord-box.drop-valid {
+      border: 1.5px solid var(--accent) !important;
+      background: var(--accent-soft) !important;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+    }
+    .chord-box.drop-forbidden {
+      border: 1.5px solid var(--danger) !important;
+      background: var(--danger-soft) !important;
+      cursor: not-allowed !important;
+    }
+    .chord-box.dragging-source {
+      opacity: .38;
+    }
+    .chord-text {
+      display: inline-flex;
+      align-items: baseline;
+      padding: 2px 3px;
+      border-radius: 3px;
+      cursor: text;
+      white-space: nowrap;
+    }
+    .chord-text:hover {
+      background: rgba(37, 99, 235, .08);
+    }
+    .chord-sup {
+      font-size: .72em;
+      vertical-align: super;
+      line-height: 0;
+      margin-left: 0.5px;
+    }
+    .chord-inline-input {
+      width: 66px;
+      height: 24px;
+      border: 1.5px solid var(--accent);
+      border-radius: 4px;
+      background: #ffffff;
+      color: #111827;
+      font-size: 13px;
+      font-weight: 700;
+      text-align: center;
+      outline: none;
+      padding: 0 4px;
+    }
+    .melody-cell {
+      position: relative;
+      width: 100%;
+      height: 54px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 12px;
+      overflow: visible;
+      font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+      font-size: 20px;
+      font-weight: 700;
+      color: #111827;
+      cursor: pointer;
+    }
+    .melody-group {
+      position: relative;
+      display: inline-flex;
+      align-items: flex-start;
+      gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transform-origin: center top;
+    }
+    .melody-triplet::before {
+      content: '3';
+      position: absolute;
+      bottom: calc(100% + 2px);
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 11px;
+      line-height: 1;
+      color: #374151;
+    }
+    .melody-note {
+      position: relative;
+      display: inline-flex;
+      align-items: baseline;
+      line-height: 1;
+      padding: 2px 2px 0;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .melody-note.active-note {
+      background: var(--playback);
+    }
+    .melody-note.search-match {
+      outline: 2px solid #f59e0b;
+      background: #fef3c7;
+    }
+    .melody-note.lyric-drop-valid {
+      background: var(--accent-soft);
+      outline: 1.5px solid var(--accent);
+    }
+    .melody-note.lyric-drop-forbidden {
+      background: var(--danger-soft);
+      outline: 1.5px solid var(--danger);
+    }
+    .melody-pitch {
+      position: relative;
+      display: inline-flex;
+      align-items: baseline;
+    }
+    .melody-pitch.has-accidental {
+      padding-left: .45em;
+    }
+    .melody-accidental {
+      position: absolute;
+      left: 0;
+      top: -.35em;
+      font-size: .65em;
+      line-height: 1;
+    }
+    .melody-number {
+      display: inline-block;
+    }
+    .melody-augmentation {
+      font-size: .46em;
+      align-self: flex-end;
+      margin-left: 1px;
+    }
+    .melody-octave {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      font-size: .48em;
+    }
+    .melody-octave > i {
+      font-style: normal;
+      line-height: .58;
+    }
+    .melody-octave.up { bottom: 100%; }
+    .melody-octave.down { top: 100%; }
+    .melody-pitch.has-accidental .melody-octave {
+      left: calc(50% + .22em);
+    }
+    .melody-beam-line {
+      position: absolute;
+      height: 0;
+      border-bottom: 1.5px solid #1f2937;
+      pointer-events: none;
+    }
+    .melody-tie-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+    }
+    .lyric-band {
+      position: relative;
+      width: 100%;
+      height: 30px;
+      margin-top: 4px;
+      background: var(--lyric-band);
+      border-radius: 3px;
+      overflow: visible;
+      cursor: crosshair;
+    }
+    .lyric-chip {
+      position: absolute;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      padding: 2px 3px;
+      border-radius: 4px;
+      border: 1.5px solid transparent;
+      font-size: 14px;
+      font-weight: 500;
+      color: #374151;
+      white-space: nowrap;
+      cursor: grab;
+      line-height: 1.15;
+      z-index: 2;
+    }
+    .lyric-chip:hover {
+      background: rgba(37, 99, 235, .1);
+      border-color: rgba(37, 99, 235, .35);
+    }
+    .lyric-chip.selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #1e3a8a;
+      font-weight: 700;
+      z-index: 3;
+    }
+    .lyric-chip.dragging-lyric {
+      cursor: grabbing;
+      opacity: .85;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, .25);
+    }
+    .lyric-chip.search-match {
+      box-shadow: 0 0 0 2px #f59e0b;
+    }
+    .marquee-box {
+      position: fixed;
+      border: 1.5px solid var(--accent);
+      background: rgba(37, 99, 235, .14);
+      pointer-events: none;
+      z-index: 30;
+    }
+    .chord-drag-ghost {
+      position: fixed;
+      z-index: 40;
+      pointer-events: none;
+      padding: 4px 10px;
+      border: 1.5px solid var(--accent);
+      border-radius: 5px;
+      background: #ffffff;
+      color: #111827;
+      font-size: 14px;
+      font-weight: 700;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, .18);
+      transform: translate(-50%, -50%);
+    }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%) translateY(12px);
+      opacity: 0;
+      pointer-events: none;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: #1f2937;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, .2);
+      transition: opacity .15s ease, transform .15s ease;
+      z-index: 50;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div id="score" class="score"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="../web_musician/vendor/jianpurender/jianpurender.js"></script>
+  <script>
+    (() => {
+      const scoreEl = document.getElementById('score');
+      const toastEl = document.getElementById('toast');
+      let bridge = null;
+      let payload = null;
+      let selectedIds = new Set();
+      let lastAnchorId = null;
+      let toastTimer = 0;
+      let currentPositionMs = -1;
+      let activeEditingBeat = null;
+
+      const showToast = (msg) => {
+        if (!msg) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      };
+
+      const notifySelection = () => {
+        if (bridge?.selectionChanged) {
+          bridge.selectionChanged(JSON.stringify(Array.from(selectedIds)));
+        }
+      };
+
+      const barsPerRow = () => (window.innerWidth >= 1320 ? 4 : 3);
+
+      const chordSuperscriptIndices = (label) => {
+        const text = String(label || '');
+        const indices = new Set();
+        Array.from(text).forEach((ch, idx) => { if (ch === '#' || ch === 'b') indices.add(idx); });
+        const root = text.match(/^(?:[#b]?[1-7]|[A-G][#b]?)/);
+        if (!root) return indices;
+        const slash = text.indexOf('/');
+        const suffixEnd = slash < 0 ? text.length : slash;
+        for (let idx = root[0].length; idx < suffixEnd; idx += 1) {
+          if (text[idx] === '7') indices.add(idx);
+        }
+        return indices;
+      };
+
+      const appendChordText = (container, label) => {
+        const text = String(label || '');
+        const sups = chordSuperscriptIndices(text);
+        Array.from(text).forEach((ch, idx) => {
+          if (!sups.has(idx)) {
+            container.appendChild(document.createTextNode(ch));
+            return;
+          }
+          const sup = document.createElement('span');
+          sup.className = 'chord-sup';
+          sup.textContent = ch === '#' ? '♯' : ch === 'b' ? '♭' : ch;
+          container.appendChild(sup);
+        });
+      };
+
+      const startChordInlineEdit = (box, beat) => {
+        if (activeEditingBeat === beat.beat_index) return;
+        activeEditingBeat = beat.beat_index;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'chord-inline-input';
+        input.value = beat.chord_label || '';
+        input.placeholder = '和弦';
+        box.replaceChildren(input);
+        input.focus();
+        input.select();
+        let finished = false;
+        const commit = () => {
+          if (finished) return;
+          finished = true;
+          activeEditingBeat = null;
+          const nextVal = input.value.trim();
+          if (nextVal !== (beat.chord_label || '')) {
+            bridge?.editChord(beat.beat_index, nextVal);
+          } else {
+            renderScore();
+          }
+        };
+        const cancel = () => {
+          if (finished) return;
+          finished = true;
+          activeEditingBeat = null;
+          renderScore();
+        };
+        input.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') { e.preventDefault(); commit(); }
+          else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+        });
+        input.addEventListener('blur', commit);
+      };
+
+      const renderBeatMelody = (container, beat) => {
+        const group = document.createElement('span');
+        group.className = 'melody-group';
+        if (beat.triplet) group.classList.add('melody-triplet');
+        (beat.slots || []).forEach((slot) => {
+          const noteEl = document.createElement('span');
+          noteEl.className = 'melody-note';
+          noteEl.dataset.slotIndex = String(slot.slot_index);
+          noteEl.dataset.atMs = String(slot.at_ms);
+          noteEl.dataset.endMs = String(slot.end_ms);
+          if (slot.start_16th !== null && slot.start_16th !== undefined) {
+            noteEl.dataset.start16th = String(slot.start_16th);
+          }
+          noteEl.dataset.duration16ths = String(slot.duration_16ths || 4);
+          if (slot.tie_id !== null && slot.tie_id !== undefined) {
+            noteEl.dataset.tieId = String(slot.tie_id);
+            noteEl.dataset.tieIn = String(Boolean(slot.tie_in));
+            noteEl.dataset.tieOut = String(Boolean(slot.tie_out));
+          }
+          if (slot.kind === 'rest') {
+            noteEl.classList.add('melody-rest');
+            const num = document.createElement('span');
+            num.className = 'melody-number';
+            num.textContent = '0';
+            noteEl.appendChild(num);
+            if (Number(slot.duration_16ths) === 3) {
+              const dot = document.createElement('span');
+              dot.className = 'melody-augmentation';
+              dot.textContent = '•';
+              noteEl.appendChild(dot);
+            }
+          } else {
+            const key = slot.melody_key ?? payload.melody_key ?? 0;
+            const tonic = slot.melody_tonic_midi ?? payload.melody_tonic_midi ?? 60;
+            const refDot = window.jr?.mapMidiToJianpu(Number(tonic), Number(key))?.octaveDot || 0;
+            const pitch = window.jr?.mapMidiToJianpu(Number(slot.midi), Number(key));
+            const octaveDot = (pitch?.octaveDot || 0) - refDot;
+            const pitchToken = document.createElement('span');
+            pitchToken.className = 'melody-pitch';
+            if (pitch?.accidental) {
+              pitchToken.classList.add('has-accidental');
+              const acc = document.createElement('span');
+              acc.className = 'melody-accidental';
+              acc.textContent = pitch.accidental === 1 ? '♯' : '♭';
+              pitchToken.appendChild(acc);
+            }
+            const num = document.createElement('span');
+            num.className = 'melody-number';
+            num.textContent = pitch ? String(pitch.jianpuNumber) : '?';
+            pitchToken.appendChild(num);
+            if (octaveDot) {
+              const dots = document.createElement('span');
+              dots.className = `melody-octave ${octaveDot > 0 ? 'up' : 'down'}`;
+              for (let i = 0; i < Math.min(3, Math.abs(octaveDot)); i += 1) {
+                const dot = document.createElement('i');
+                dot.textContent = '•';
+                dots.appendChild(dot);
+              }
+              pitchToken.appendChild(dots);
+            }
+            noteEl.appendChild(pitchToken);
+            if (!beat.triplet && [3, 6, 12].includes(Number(slot.duration_16ths))) {
+              const dot = document.createElement('span');
+              dot.className = 'melody-augmentation';
+              dot.textContent = '•';
+              noteEl.appendChild(dot);
+            }
+          }
+          group.appendChild(noteEl);
+        });
+        container.appendChild(group);
+      };
+
+      const drawBeamsAndTies = (rowBody) => {
+        rowBody.querySelectorAll('.melody-beam-line, .melody-tie-layer').forEach((n) => n.remove());
+        rowBody.querySelectorAll('.melody-octave.down').forEach((d) => d.style.removeProperty('top'));
+
+        rowBody.querySelectorAll('.beat-cell').forEach((cell) => {
+          const group = cell.querySelector('.melody-group');
+          if (!group) return;
+          group.style.removeProperty('transform');
+          const cellBounds = cell.getBoundingClientRect();
+          const groupBounds = group.getBoundingClientRect();
+          const avail = Math.max(16, cellBounds.width - 8);
+          if (groupBounds.width > avail) {
+            group.style.transform = `scaleX(${Math.max(0.45, avail / groupBounds.width)})`;
+          }
+        });
+
+        rowBody.querySelectorAll('.bar-measure').forEach((measure) => {
+          const mBounds = measure.getBoundingClientRect();
+          const notes = Array.from(measure.querySelectorAll('.melody-note[data-duration16ths]'));
+          if (!notes.length) return;
+          const contentBottom = Math.max(
+            ...notes.map((n) => (n.querySelector('.melody-number') || n).getBoundingClientRect().bottom),
+            mBounds.top
+          );
+          const beamBottomByNote = new Map();
+          const drawRun = (run, level) => {
+            if (!run.length) return;
+            const left = run[0].getBoundingClientRect().left - mBounds.left;
+            const right = run[run.length - 1].getBoundingClientRect().right - mBounds.left;
+            const line = document.createElement('span');
+            line.className = 'melody-beam-line';
+            const inset = Math.min(2, Math.max(0, (right - left - 4) / 2));
+            const top = contentBottom - mBounds.top + (level === 2 ? 7 : 3);
+            line.style.left = `${left + inset}px`;
+            line.style.width = `${Math.max(4, right - left - inset * 2)}px`;
+            line.style.top = `${top}px`;
+            measure.appendChild(line);
+            const absBottom = mBounds.top + top;
+            run.forEach((n) => beamBottomByNote.set(n, Math.max(beamBottomByNote.get(n) || 0, absBottom)));
+          };
+          measure.querySelectorAll('.melody-group').forEach((group) => {
+            const gNotes = Array.from(group.querySelectorAll('.melody-note[data-duration16ths]'));
+            if (!gNotes.length) return;
+            if (group.classList.contains('melody-triplet')) {
+              drawRun(gNotes, 1);
+              return;
+            }
+            [1, 2].forEach((level) => {
+              let run = [];
+              const flush = () => { drawRun(run, level); run = []; };
+              gNotes.forEach((note) => {
+                const start = Number(note.dataset.start16th);
+                const dur = Number(note.dataset.duration16ths);
+                const eligible = level === 1 ? dur < 4 : dur < 2;
+                const prev = run[run.length - 1];
+                const adj = prev && Number(prev.dataset.start16th) + Number(prev.dataset.duration16ths) === start;
+                if (!eligible || (prev && !adj)) flush();
+                if (eligible) run.push(note);
+              });
+              flush();
+            });
+          });
+          notes.forEach((note) => {
+            const dots = note.querySelector('.melody-octave.down');
+            const beamBottom = beamBottomByNote.get(note);
+            if (!dots || beamBottom == null) return;
+            const pitch = note.querySelector('.melody-pitch') || note;
+            dots.style.top = `${beamBottom - pitch.getBoundingClientRect().top + 2}px`;
+          });
+        });
+
+        // Ties across the whole row
+        const rowBounds = rowBody.getBoundingClientRect();
+        const tied = Array.from(rowBody.querySelectorAll('.melody-note[data-tie-id]'));
+        if (tied.length) {
+          const ns = 'http://www.w3.org/2000/svg';
+          const svg = document.createElementNS(ns, 'svg');
+          svg.classList.add('melody-tie-layer');
+          svg.setAttribute('viewBox', `0 0 ${rowBounds.width} ${rowBounds.height}`);
+          const point = (note, side) => {
+            const token = note.querySelector('.melody-number, .melody-pitch') || note;
+            const rect = token.getBoundingClientRect();
+            const up = note.querySelector('.melody-octave.up')?.getBoundingClientRect();
+            return {
+              x: (side === 'right' ? rect.right : rect.left) - rowBounds.left,
+              y: Math.min(rect.top, up?.top ?? rect.top) - rowBounds.top - 2,
+            };
+          };
+          const curve = (from, to) => {
+            if (to.x <= from.x + 2) return;
+            const peak = Math.min(from.y, to.y) - 8;
+            const path = document.createElementNS(ns, 'path');
+            path.setAttribute('d', `M ${from.x} ${from.y} C ${from.x + 6} ${peak}, ${to.x - 6} ${peak}, ${to.x} ${to.y}`);
+            path.setAttribute('fill', 'none');
+            path.setAttribute('stroke', '#374151');
+            path.setAttribute('stroke-width', '1.4');
+            path.setAttribute('stroke-linecap', 'round');
+            svg.appendChild(path);
+          };
+          tied.forEach((note) => {
+            if (note.dataset.tieOut === 'true') {
+              const next = tied.find((c) => c.dataset.tieId === note.dataset.tieId && c.dataset.tieIn === 'true' && Number(c.dataset.slotIndex) > Number(note.dataset.slotIndex));
+              const start = point(note, 'right');
+              curve(start, next ? point(next, 'left') : { x: rowBounds.width - 4, y: start.y });
+            }
+            if (note.dataset.tieIn === 'true') {
+              const prev = tied.find((c) => c.dataset.tieId === note.dataset.tieId && c.dataset.tieOut === 'true' && Number(c.dataset.slotIndex) < Number(note.dataset.slotIndex));
+              if (!prev) {
+                const end = point(note, 'left');
+                curve({ x: 4, y: end.y }, end);
+              }
+            }
+          });
+          if (svg.childNodes.length) rowBody.appendChild(svg);
+        }
+      };
+
+      const positionLyricsInRow = (rowBody) => {
+        const band = rowBody.querySelector('.lyric-band');
+        if (!band) return;
+        const bandBounds = band.getBoundingClientRect();
+        const chips = Array.from(band.querySelectorAll('.lyric-chip'));
+        chips.forEach((chip) => {
+          const slotIdx = chip.dataset.slotIndex;
+          const note = rowBody.querySelector(`.melody-note[data-slot-index="${slotIdx}"]`);
+          if (!note) return;
+          const nBounds = (note.querySelector('.melody-number, .melody-pitch') || note).getBoundingClientRect();
+          const cx = (nBounds.left + nBounds.right) / 2 - bandBounds.left;
+          chip.style.left = `${cx}px`;
+        });
+      };
+
+      const setupChordInteractions = () => {
+        scoreEl.querySelectorAll('.chord-box').forEach((box) => {
+          const beatIdx = Number(box.dataset.beatIndex);
+          const beat = payload.beats[beatIdx];
+          if (!beat) return;
+          if (!beat.has_chord) {
+            box.addEventListener('click', (e) => {
+              e.stopPropagation();
+              startChordInlineEdit(box, beat);
+            });
+            return;
+          }
+          const textEl = box.querySelector('.chord-text');
+          textEl?.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+          });
+          textEl?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            startChordInlineEdit(box, beat);
+          });
+
+          box.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || e.target.closest('.chord-text')) return;
+            e.preventDefault();
+            const startX = e.clientX;
+            const startY = e.clientY;
+            let dragging = false;
+            let ghost = null;
+            let currentTarget = null;
+
+            const clearTargets = () => {
+              scoreEl.querySelectorAll('.drop-valid, .drop-forbidden').forEach((el) => {
+                el.classList.remove('drop-valid', 'drop-forbidden');
+              });
+            };
+
+            const onMove = (ev) => {
+              if (!dragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+              if (!dragging) {
+                dragging = true;
+                box.classList.add('dragging-source');
+                ghost = document.createElement('div');
+                ghost.className = 'chord-drag-ghost';
+                appendChordText(ghost, beat.chord_label);
+                document.body.appendChild(ghost);
+              }
+              ghost.style.left = `${ev.clientX}px`;
+              ghost.style.top = `${ev.clientY}px`;
+              clearTargets();
+              const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.chord-box');
+              currentTarget = hit || null;
+              if (currentTarget && currentTarget !== box) {
+                const targetBeat = payload.beats[Number(currentTarget.dataset.beatIndex)];
+                if (targetBeat?.has_chord) currentTarget.classList.add('drop-forbidden');
+                else currentTarget.classList.add('drop-valid');
+              }
+            };
+
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              clearTargets();
+              box.classList.remove('dragging-source');
+              ghost?.remove();
+              if (!dragging || !currentTarget || currentTarget === box) return;
+              const targetIdx = Number(currentTarget.dataset.beatIndex);
+              const targetBeat = payload.beats[targetIdx];
+              if (targetBeat?.has_chord) {
+                showToast('目标拍位已有和弦，不能覆盖');
+                return;
+              }
+              bridge?.moveChord(beatIdx, targetIdx);
+            };
+
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          });
+        });
+      };
+
+      const setupLyricInteractions = () => {
+        const orderedChips = () => Array.from(scoreEl.querySelectorAll('.lyric-chip'));
+
+        scoreEl.querySelectorAll('.lyric-chip').forEach((chip) => {
+          const uid = chip.dataset.unitId;
+          chip.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            if (e.shiftKey && lastAnchorId) {
+              const all = orderedChips();
+              const a = all.findIndex((c) => c.dataset.unitId === lastAnchorId);
+              const b = all.findIndex((c) => c.dataset.unitId === uid);
+              if (a >= 0 && b >= 0) {
+                if (!(e.metaKey || e.ctrlKey)) selectedIds.clear();
+                for (let i = Math.min(a, b); i <= Math.max(a, b); i += 1) {
+                  selectedIds.add(all[i].dataset.unitId);
+                }
+              }
+            } else if (e.metaKey || e.ctrlKey) {
+              if (selectedIds.has(uid)) selectedIds.delete(uid);
+              else selectedIds.add(uid);
+              lastAnchorId = uid;
+            } else if (!selectedIds.has(uid)) {
+              selectedIds = new Set([uid]);
+              lastAnchorId = uid;
+            }
+            orderedChips().forEach((c) => c.classList.toggle('selected', selectedIds.has(c.dataset.unitId)));
+            notifySelection();
+
+            const startX = e.clientX;
+            let dragging = false;
+            let noteDelta = 0;
+            const anchorRow = chip.closest('.score-row');
+            const rows = Array.from(scoreEl.querySelectorAll('.score-row')).map((rowEl) => {
+              const rr = rowEl.getBoundingClientRect();
+              return { rowEl, top: rr.top, bottom: rr.bottom };
+            });
+            const noteSlots = Array.from(
+              scoreEl.querySelectorAll('.melody-note[data-slot-index]:not(.melody-rest)')
+            ).map((n, notePos) => {
+              const r = n.getBoundingClientRect();
+              return {
+                slotIndex: Number(n.dataset.slotIndex),
+                notePos,
+                cx: (r.left + r.right) / 2,
+                rowEl: n.closest('.score-row'),
+                el: n,
+              };
+            });
+            const notePosBySlot = new Map(noteSlots.map((s) => [s.slotIndex, s.notePos]));
+            const occupiedUnselected = new Set(
+              (payload?.lyric_units || [])
+                .filter((u) => !selectedIds.has(u.unit_id))
+                .map((u) => u.slot_index)
+            );
+            const selectedSlots = (payload?.lyric_units || [])
+              .filter((u) => selectedIds.has(u.unit_id))
+              .map((u) => u.slot_index);
+            const anchorSlot = Number(chip.dataset.slotIndex);
+            const anchorNoteEntry = noteSlots.find((s) => s.slotIndex === anchorSlot);
+            const anchorRect = chip.getBoundingClientRect();
+            const anchorCx = anchorNoteEntry
+              ? anchorNoteEntry.cx
+              : (anchorRect.left + anchorRect.right) / 2;
+
+            const targetNotePosForSlot = (slotIdx, delta) => {
+              if (notePosBySlot.has(slotIdx)) {
+                return notePosBySlot.get(slotIdx) + delta;
+              }
+              if (delta > 0) {
+                const idx = noteSlots.findIndex((s) => s.slotIndex > slotIdx);
+                return (idx === -1 ? noteSlots.length : idx) + delta - 1;
+              }
+              let prev = -1;
+              for (let i = 0; i < noteSlots.length; i += 1) {
+                if (noteSlots[i].slotIndex < slotIdx) prev = i;
+                else break;
+              }
+              return prev + delta + 1;
+            };
+
+            const clearDropHighlights = () => {
+              scoreEl.querySelectorAll('.lyric-drop-valid, .lyric-drop-forbidden').forEach((el) => {
+                el.classList.remove('lyric-drop-valid', 'lyric-drop-forbidden');
+              });
+            };
+
+            const findActiveRow = (clientY) => {
+              if (!rows.length) return anchorRow;
+              const inside = rows.find((r) => clientY >= r.top && clientY <= r.bottom);
+              if (inside) return inside.rowEl;
+              let nearest = rows[0];
+              let best = Infinity;
+              rows.forEach((r) => {
+                const d = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+                if (d < best) { best = d; nearest = r; }
+              });
+              return nearest.rowEl;
+            };
+
+            const onMove = (ev) => {
+              const dx = ev.clientX - startX;
+              if (!dragging && Math.abs(dx) < 6) return;
+              dragging = true;
+              orderedChips().forEach((c) => {
+                if (selectedIds.has(c.dataset.unitId)) c.classList.add('dragging-lyric');
+              });
+              const activeRow = findActiveRow(ev.clientY);
+              const rowNotes = noteSlots.filter((s) => s.rowEl === activeRow);
+              const candidates = rowNotes.length ? rowNotes : noteSlots;
+              if (candidates.length) {
+                const targetX = activeRow === anchorRow ? anchorCx + dx : ev.clientX;
+                let nearest = candidates[0];
+                let bestDist = Infinity;
+                candidates.forEach((s) => {
+                  const d = Math.abs(s.cx - targetX);
+                  if (d < bestDist) { bestDist = d; nearest = s; }
+                });
+                if (anchorNoteEntry) {
+                  noteDelta = nearest.notePos - anchorNoteEntry.notePos;
+                } else {
+                  const baseIdx = noteSlots.findIndex((s) => s.slotIndex > anchorSlot);
+                  const rightIdx = baseIdx === -1 ? noteSlots.length : baseIdx;
+                  noteDelta = nearest.slotIndex > anchorSlot
+                    ? nearest.notePos - rightIdx + 1
+                    : nearest.notePos - rightIdx;
+                }
+              }
+              clearDropHighlights();
+              if (noteDelta !== 0 && selectedSlots.length && noteSlots.length) {
+                const targetPositions = selectedSlots.map((s) => targetNotePosForSlot(s, noteDelta));
+                const valid = targetPositions.every((pos) => (
+                  pos >= 0
+                  && pos < noteSlots.length
+                  && !occupiedUnselected.has(noteSlots[pos].slotIndex)
+                ));
+                const cls = valid ? 'lyric-drop-valid' : 'lyric-drop-forbidden';
+                targetPositions.forEach((pos) => {
+                  if (pos >= 0 && pos < noteSlots.length) {
+                    noteSlots[pos].el.classList.add(cls);
+                  }
+                });
+              }
+            };
+
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              orderedChips().forEach((c) => c.classList.remove('dragging-lyric'));
+              clearDropHighlights();
+              if (dragging && noteDelta !== 0 && selectedIds.size > 0) {
+                bridge?.shiftLyrics(JSON.stringify(Array.from(selectedIds)), noteDelta);
+              }
+            };
+
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          });
+        });
+
+        // Marquee selection on empty lyric-band
+        scoreEl.querySelectorAll('.lyric-band').forEach((band) => {
+          band.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 || e.target.closest('.lyric-chip')) return;
+            e.preventDefault();
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const baseSelection = (e.metaKey || e.ctrlKey) ? new Set(selectedIds) : new Set();
+            selectedIds = new Set(baseSelection);
+            const marquee = document.createElement('div');
+            marquee.className = 'marquee-box';
+            document.body.appendChild(marquee);
+
+            const updateMarquee = (ev) => {
+              const left = Math.min(startX, ev.clientX);
+              const top = Math.min(startY, ev.clientY);
+              const width = Math.abs(ev.clientX - startX);
+              const height = Math.abs(ev.clientY - startY);
+              marquee.style.left = `${left}px`;
+              marquee.style.top = `${top}px`;
+              marquee.style.width = `${width}px`;
+              marquee.style.height = `${height}px`;
+              const mRect = { left, right: left + width, top, bottom: top + height };
+              selectedIds = new Set(baseSelection);
+              orderedChips().forEach((c) => {
+                const r = c.getBoundingClientRect();
+                const hits = !(r.right < mRect.left || r.left > mRect.right || r.bottom < mRect.top || r.top > mRect.bottom);
+                if (hits) selectedIds.add(c.dataset.unitId);
+                c.classList.toggle('selected', selectedIds.has(c.dataset.unitId));
+              });
+            };
+
+            const onUp = () => {
+              window.removeEventListener('pointermove', updateMarquee);
+              window.removeEventListener('pointerup', onUp);
+              marquee.remove();
+              orderedChips().forEach((c) => c.classList.toggle('selected', selectedIds.has(c.dataset.unitId)));
+              notifySelection();
+            };
+
+            window.addEventListener('pointermove', updateMarquee);
+            window.addEventListener('pointerup', onUp);
+          });
+        });
+      };
+
+      const applyPlaybackHighlight = () => {
+        scoreEl.querySelectorAll('.melody-note.active-note').forEach((n) => n.classList.remove('active-note'));
+        if (currentPositionMs < 0) return;
+        const notes = Array.from(scoreEl.querySelectorAll('.melody-note[data-at-ms]'));
+        for (const n of notes) {
+          const start = Number(n.dataset.atMs);
+          const end = Number(n.dataset.endMs);
+          if (currentPositionMs >= start && currentPositionMs < end) {
+            n.classList.add('active-note');
+            break;
+          }
+        }
+      };
+
+      const renderScore = () => {
+        if (scoreEl.clientWidth === 0) return;
+        scoreEl.innerHTML = '';
+        if (!payload || !payload.bars?.length) {
+          const empty = document.createElement('div');
+          empty.className = 'empty-state';
+          empty.textContent = '暂无简谱小节数据';
+          scoreEl.appendChild(empty);
+          return;
+        }
+        const unitsBySlot = new Map();
+        (payload.lyric_units || []).forEach((u) => {
+          const list = unitsBySlot.get(u.slot_index) || [];
+          list.push(u);
+          unitsBySlot.set(u.slot_index, list);
+        });
+
+        const perRow = barsPerRow();
+        for (let startBar = 0; startBar < payload.bars.length; startBar += perRow) {
+          const rowBars = payload.bars.slice(startBar, startBar + perRow);
+          const row = document.createElement('div');
+          row.className = 'score-row';
+          const barNum = document.createElement('div');
+          barNum.className = 'row-bar-number';
+          barNum.textContent = String(startBar + 1);
+          row.appendChild(barNum);
+
+          const rowBody = document.createElement('div');
+          rowBody.className = 'row-body';
+          const grid = document.createElement('div');
+          grid.className = 'bars-grid';
+          grid.style.setProperty('--bar-columns', String(rowBars.length));
+
+          const rowUnits = [];
+          rowBars.forEach((bar) => {
+            const barEl = document.createElement('div');
+            barEl.className = 'bar-measure';
+            barEl.style.setProperty('--beat-columns', String(Math.max(1, bar.beat_indices.length)));
+            if (bar.section) {
+              const sec = document.createElement('div');
+              sec.className = 'bar-section-badge';
+              sec.textContent = bar.section;
+              barEl.appendChild(sec);
+            }
+            bar.beat_indices.forEach((beatIdx) => {
+              const beat = payload.beats[beatIdx];
+              const cell = document.createElement('div');
+              cell.className = 'beat-cell';
+              const chordSlot = document.createElement('div');
+              chordSlot.className = 'chord-slot';
+              const box = document.createElement('div');
+              box.className = `chord-box ${beat.has_chord ? 'filled' : 'empty'}`;
+              box.dataset.beatIndex = String(beat.beat_index);
+              if (beat.has_chord) {
+                box.title = '点击文字编辑和弦；拖动边框可移动到空拍位';
+                const text = document.createElement('span');
+                text.className = 'chord-text';
+                appendChordText(text, beat.chord_label);
+                box.appendChild(text);
+              } else {
+                box.title = '点击新增和弦，或将其他和弦拖到此处';
+              }
+              chordSlot.appendChild(box);
+              cell.appendChild(chordSlot);
+
+              const melodyEl = document.createElement('div');
+              melodyEl.className = 'melody-cell';
+              melodyEl.dataset.beatAtMs = String(beat.at_ms);
+              melodyEl.title = '点击音符定位播放位置';
+              renderBeatMelody(melodyEl, beat);
+              cell.appendChild(melodyEl);
+
+              (beat.slots || []).forEach((s) => {
+                const list = unitsBySlot.get(s.slot_index);
+                if (list) rowUnits.push(...list);
+              });
+              barEl.appendChild(cell);
+            });
+            grid.appendChild(barEl);
+          });
+
+          rowBody.appendChild(grid);
+          const band = document.createElement('div');
+          band.className = 'lyric-band';
+          rowUnits.forEach((u) => {
+            const chip = document.createElement('span');
+            chip.className = 'lyric-chip';
+            if (selectedIds.has(u.unit_id)) chip.classList.add('selected');
+            chip.dataset.unitId = u.unit_id;
+            chip.dataset.slotIndex = String(u.slot_index);
+            chip.dataset.lineId = u.line_id;
+            chip.textContent = u.text;
+            band.appendChild(chip);
+          });
+          rowBody.appendChild(band);
+          row.appendChild(rowBody);
+          scoreEl.appendChild(row);
+        }
+
+        requestAnimationFrame(() => {
+          scoreEl.querySelectorAll('.row-body').forEach((rb) => {
+            drawBeamsAndTies(rb);
+            positionLyricsInRow(rb);
+          });
+          applyPlaybackHighlight();
+        });
+        setupChordInteractions();
+        setupLyricInteractions();
+        setupMelodySeekInteractions();
+      };
+
+      const setupMelodySeekInteractions = () => {
+        scoreEl.querySelectorAll('.melody-cell').forEach((cell) => {
+          cell.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const noteEl = e.target.closest('.melody-note[data-at-ms]');
+            const rawMs = noteEl ? noteEl.dataset.atMs : cell.dataset.beatAtMs;
+            const atMs = Number(rawMs);
+            if (!Number.isFinite(atMs) || atMs < 0) return;
+            currentPositionMs = atMs;
+            applyPlaybackHighlight();
+            bridge?.seekTo(Math.round(atMs));
+          });
+        });
+      };
+
+      window.addEventListener('keydown', (e) => {
+        if (activeEditingBeat !== null) return;
+        const mod = e.metaKey || e.ctrlKey;
+        if (mod && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) bridge?.redo();
+          else bridge?.undo();
+          return;
+        }
+        if (mod && e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          bridge?.redo();
+          return;
+        }
+        if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selectedIds.size > 0) {
+          e.preventDefault();
+          bridge?.shiftLyrics(JSON.stringify(Array.from(selectedIds)), e.key === 'ArrowLeft' ? -1 : 1);
+        }
+      });
+
+      let lastScoreWidth = scoreEl.clientWidth;
+      if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(() => {
+          const w = scoreEl.clientWidth;
+          if (w > 0 && w !== lastScoreWidth) {
+            lastScoreWidth = w;
+            if (payload) renderScore();
+          } else {
+            lastScoreWidth = w;
+          }
+        });
+        observer.observe(scoreEl);
+      }
+
+      window.addEventListener('resize', () => {
+        if (payload) renderScore();
+      });
+
+      window.dxEditorRender = (nextPayload) => {
+        payload = nextPayload;
+        const validIds = new Set((payload?.lyric_units || []).map((u) => u.unit_id));
+        selectedIds = new Set(Array.from(selectedIds).filter((id) => validIds.has(id)));
+        renderScore();
+        notifySelection();
+      };
+
+      window.dxEditorSetPositionMs = (ms) => {
+        currentPositionMs = Number(ms);
+        applyPlaybackHighlight();
+      };
+
+      window.dxEditorRevealLyric = (lineId, charIndex) => {
+        scoreEl.querySelectorAll('.search-match').forEach((n) => n.classList.remove('search-match'));
+        const unit = (payload?.lyric_units || []).find(
+          (u) => u.line_id === lineId && (u.char_indices || []).includes(charIndex)
+        ) || (payload?.lyric_units || []).find((u) => u.line_id === lineId);
+        if (!unit) return;
+        const chip = scoreEl.querySelector(`.lyric-chip[data-unit-id="${CSS.escape(unit.unit_id)}"]`);
+        if (chip) {
+          chip.classList.add('search-match');
+          chip.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
+
+      window.dxEditorShowToast = (message) => showToast(message);
+      window.dxEditorGetSelectedIds = () => Array.from(selectedIds);
+
+      if (typeof QWebChannel !== 'undefined' && window.qt?.webChannelTransport) {
+        new QWebChannel(window.qt.webChannelTransport, (channel) => {
+          bridge = channel.objects.editorBridge;
+          bridge?.ready();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

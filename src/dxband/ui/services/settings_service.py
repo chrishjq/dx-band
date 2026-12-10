@@ -15,6 +15,9 @@ MetronomeMode = Literal["off", "count_in", "full"]
 METRONOME_MODES: tuple[MetronomeMode, ...] = ("off", "count_in", "full")
 ChannelMode = Literal["mono", "stereo"]
 CHANNEL_MODES: tuple[ChannelMode, ...] = ("mono", "stereo")
+# 耳返目标：None=不使用；left/right=与主输出同设备并拆分声道；int=独立设备
+CueOutputTarget = int | Literal["left", "right"] | None
+CUE_CHANNEL_TARGETS: tuple[Literal["left", "right"], ...] = ("left", "right")
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,8 +30,8 @@ class ApplicationSettings:
     singer_offset_ms: int
     musician_screen_fingerprint: str = ""
     musician_offset_ms: int = 0
-    # 耳返输出设备；None 表示使用系统默认或未单独配置
-    cue_audio_output_device: int | None = None
+    # 耳返输出：None=不使用；"left"/"right"=与主输出同设备拆声道；int=独立设备索引
+    cue_audio_output_device: CueOutputTarget = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +119,9 @@ class SettingsService:
         library_root = (
             Path(str(stored_root)).expanduser() if stored_root else default_library_root()
         )
-        raw_cue = self.settings.value("audio/cue_output_device", None)
-        try:
-            cue_device = self._to_int(raw_cue, 0) if raw_cue not in {None, ""} else None
-        except (TypeError, ValueError):
-            cue_device = None
+        cue_device = self._load_cue_output_target(
+            self.settings.value("audio/cue_output_device", None)
+        )
         return ApplicationSettings(
             library_root=library_root,
             audio_output_device=output_device,
@@ -481,6 +482,18 @@ class SettingsService:
     def save_audience_font_id(self, font_id: str) -> None:
         self.settings.setValue("appearance/audience_font_id", font_id)
         self.settings.sync()
+
+    @staticmethod
+    def _load_cue_output_target(raw: object) -> CueOutputTarget:
+        if raw in {None, ""}:
+            return None
+        text = str(raw).strip()
+        if text in CUE_CHANNEL_TARGETS:
+            return text  # type: ignore[return-value]
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _to_int(value: object, default: int) -> int:

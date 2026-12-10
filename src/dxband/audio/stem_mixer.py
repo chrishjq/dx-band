@@ -660,9 +660,18 @@ class StemMixerEngine(QObject):
         self.close_stream()
         self._dispose_retired_streams()
 
+    def _cue_channel_split(self) -> Literal["left", "right"] | None:
+        if self.cue_output_device in {"left", "right"}:
+            return self.cue_output_device  # type: ignore[return-value]
+        return None
+
     def _uses_shared_output(self) -> bool:
-        """耳返未单独指定，或与主输出同一设备时合并为单流（按并集混音）。"""
-        return self.cue_output_device is None or self.cue_output_device == self.output_device
+        """耳返未单独开流：不使用、左右声道拆分，或与主输出同一设备。"""
+        return (
+            self.cue_output_device is None
+            or self._cue_channel_split() is not None
+            or self.cue_output_device == self.output_device
+        )
 
     def _ensure_stream(self) -> None:
         if self._pcm is None:
@@ -700,6 +709,8 @@ class StemMixerEngine(QObject):
                 self._dispose_stream(cue)
             return
         if self._cue_stream is not None:
+            return
+        if not isinstance(self.cue_output_device, int) and self.cue_output_device is not None:
             return
         cue_device, cue_channels = self._resolve_output_device(
             self.cue_output_device,
@@ -786,6 +797,11 @@ class StemMixerEngine(QObject):
                 tracks = self._main_tracks
                 include_metronome = True
                 master_gain = self._master_gain
+                cue_channel = self._cue_channel_split()
+                cue_tracks = self._cue_tracks if cue_channel is not None else frozenset()
+                cue_master_gain = self._cue_gain
+                cue_include_metronome = self._metronome_to_cue
+                cue_metronome_gain = self._cue_metronome_gain
                 music_offset = min(available_frames, max(0, math.ceil(-start_frames)))
                 music_frames = available_frames - music_offset
                 if music_frames > 0:
@@ -811,6 +827,15 @@ class StemMixerEngine(QObject):
                 ):
                     self._count_in_active = False
                 guide_snapshot = self._guide_mix_snapshot() if include_metronome else None
+                cue_guide_snapshot = None
+                if cue_channel is not None and cue_include_metronome:
+                    cue_guide_snapshot = self._guide_mix_snapshot()
+                    if cue_guide_snapshot is not None:
+                        cue_guide_snapshot = {
+                            **cue_guide_snapshot,
+                            "master_gain": cue_metronome_gain,
+                            "metronome_gains": (1.0, 1.0),
+                        }
 
             mix = self._mix_buffer[:available_frames]
             mix.fill(0.0)
@@ -849,7 +874,70 @@ class StemMixerEngine(QObject):
                     advance_count_in=True,
                 )
             np.clip(mix, -1.0, 1.0, out=mix)
-            if outdata.shape[1] == 1:
+
+            if cue_channel is not None:
+                cue_mix = self._cue_mix_buffer[:available_frames]
+                cue_mix.fill(0.0)
+                cue_gains = self._cue_gain_buffer
+                if music_frames > 0:
+                    for track in cue_tracks:
+                        if track not in pcm.tracks:
+                            continue
+                        gain = cue_gains[track][:music_frames]
+                        gain[:, 0].fill(1.0)
+                        gain[:, 1].fill(1.0)
+                if playback_rate == 1.0:
+                    self._mix_pcm_normal(
+                        pcm,
+                        cue_mix,
+                        start_frames,
+                        available_frames,
+                        tracks=cue_tracks,
+                        master_gain=cue_master_gain,
+                        gain_buffer=cue_gains,
+                        track_buffer=self._cue_track_buffer,
+                        gains_pre_rendered=True,
+                    )
+                else:
+                    self._mix_pcm_slow(
+                        pcm,
+                        cue_mix,
+                        start_frames,
+                        available_frames,
+                        playback_rate=playback_rate,
+                        tracks=cue_tracks,
+                        master_gain=cue_master_gain,
+                        gain_buffer=cue_gains,
+                        track_buffer=self._cue_track_buffer,
+                        gains_pre_rendered=True,
+                    )
+                if cue_guide_snapshot is not None:
+                    self._mix_guide_beats_snapshot(
+                        cue_mix,
+                        start_frames,
+                        available_frames,
+                        playback_rate,
+                        cue_guide_snapshot,
+                        advance_count_in=False,
+                    )
+                np.clip(cue_mix, -1.0, 1.0, out=cue_mix)
+                main_mono = self._mono_buffer[:available_frames]
+                cue_mono = self._cue_mono_buffer[:available_frames]
+                np.add(mix[:, 0], mix[:, 1], out=main_mono)
+                np.multiply(main_mono, 0.5, out=main_mono)
+                np.add(cue_mix[:, 0], cue_mix[:, 1], out=cue_mono)
+                np.multiply(cue_mono, 0.5, out=cue_mono)
+                if outdata.shape[1] == 1:
+                    np.add(main_mono, cue_mono, out=main_mono)
+                    np.multiply(main_mono, 0.5, out=main_mono)
+                    outdata[:available_frames, 0] = main_mono
+                elif cue_channel == "left":
+                    outdata[:available_frames, 0] = cue_mono
+                    outdata[:available_frames, 1] = main_mono
+                else:
+                    outdata[:available_frames, 0] = main_mono
+                    outdata[:available_frames, 1] = cue_mono
+            elif outdata.shape[1] == 1:
                 mono = self._mono_buffer[:available_frames]
                 np.add(mix[:, 0], mix[:, 1], out=mono)
                 np.multiply(mono, 0.5, out=mono)

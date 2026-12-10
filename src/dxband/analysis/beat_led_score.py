@@ -31,7 +31,9 @@ from dxband.analysis.vocal_track_alignment import (
     align_chords_to_vocals,
     align_other_to_vocals,
     align_vocals_to_asr,
+    compute_vocal_rms_envelope,
     notes_from_events,
+    repair_vocal_drift_with_envelope,
 )
 from dxband.models.lyric import LyricsDocument
 from dxband.models.melody import MelodyBar, MelodyChord, MelodyDocument, MelodyKeyChange, MelodyNote
@@ -614,7 +616,10 @@ def beat_led_melody(
 def read_beat_led_analysis(
     score_output: Path, beat_output: Path, duration_ms: int,
     source_sha256: str | None = None,
-    *, solo_output: Path | None = None, asr_output: Path | None = None,
+    *,
+    solo_output: Path | None = None,
+    asr_output: Path | None = None,
+    vocals_path: Path | None = None,
 ) -> SheetSage2Analysis:
     # Read model events directly.  The legacy SheetSage2 package reader
     # normalizes and re-bars its score before returning, which would bring
@@ -646,7 +651,17 @@ def read_beat_led_analysis(
         asr_tokens = [] if asr_output is None else json.loads(
             asr_output.read_text(encoding="utf-8")
         ).get("tokens", [])
-        solo_aligned, _matched = align_vocals_to_asr(solo_raw, asr_tokens)
+        vocal_env: list[float] = []
+        hop_ms = 20
+        if vocals_path is not None and vocals_path.is_file():
+            vocal_env, hop_ms = compute_vocal_rms_envelope(vocals_path)
+        solo_aligned, _matched = align_vocals_to_asr(
+            solo_raw, asr_tokens, vocal_envelope=vocal_env, hop_ms=hop_ms,
+        )
+        if vocal_env:
+            solo_aligned = repair_vocal_drift_with_envelope(
+                solo_aligned, vocal_env, hop_ms, duration_ms
+            )
         original_vocals = [note for note in base.melody.notes if note.source == "vocals"]
         original_other = [note for note in base.melody.notes if note.source == "other"]
         bar_boundaries = [bar.start_ms for bar in melody.bars] + [melody.bars[-1].end_ms]

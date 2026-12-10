@@ -8,7 +8,6 @@ from PySide6.QtCore import QEvent, QObject, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QHideEvent, QPixmap, QShowEvent
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -27,7 +26,6 @@ from PySide6.QtWidgets import (
 )
 
 from dxband.audio.output_device import AudioOutputDevice
-from dxband.constants import TrackKind
 from dxband.creation.model_download import ModelRoleStatus
 from dxband.services.ffmpeg_tools import FFmpegStatus
 from dxband.ui.page_layout import (
@@ -40,9 +38,8 @@ from dxband.ui.public_messages import public_message
 from dxband.ui.services.audience_font_library import AudienceFontResource
 from dxband.ui.services.background_video_library import BackgroundVideoResource
 from dxband.ui.services.settings_service import (
-    CHANNEL_MODES,
     ApplicationSettings,
-    ChannelMode,
+    CueOutputTarget,
     MixerSettings,
 )
 from dxband.ui.widgets.audio_bus_panel import AudioBusPanel
@@ -51,7 +48,6 @@ from dxband.ui.widgets.audio_bus_panel import AudioBusPanel
 class SettingsPage(QWidget):
     save_requested = Signal(object)
     language_changed = Signal(str)
-    channel_mode_changed = Signal(str)
     mixer_routing_changed = Signal(object)
     refresh_output_devices_requested = Signal()
     missing_resources_download_requested = Signal()
@@ -208,32 +204,6 @@ class SettingsPage(QWidget):
         buses_layout.addLayout(buses_header)
         buses_layout.addSpacing(6)
 
-        channel_caption = QLabel("声道模式", buses_panel)
-        channel_caption.setObjectName("settingsFieldLabel")
-        buses_layout.addWidget(channel_caption)
-        channel_row = QHBoxLayout()
-        channel_row.setSpacing(BUTTON_ROW_SPACING)
-        self.mono_mode_button = QPushButton("单声道", buses_panel)
-        self.mono_mode_button.setObjectName("channelModeButton")
-        self.mono_mode_button.setCheckable(True)
-        self.mono_mode_button.setChecked(True)
-        self.mono_mode_button.setToolTip("每轨使用单个音量滑轨")
-        self.stereo_mode_button = QPushButton("立体声", buses_panel)
-        self.stereo_mode_button.setObjectName("channelModeButton")
-        self.stereo_mode_button.setCheckable(True)
-        self.stereo_mode_button.setToolTip("每轨显示左右声道音量滑轨")
-        self._channel_mode_group = QButtonGroup(self)
-        self._channel_mode_group.setExclusive(True)
-        self._channel_mode_group.addButton(self.mono_mode_button)
-        self._channel_mode_group.addButton(self.stereo_mode_button)
-        self.mono_mode_button.toggled.connect(self._channel_mode_toggled)
-        self.stereo_mode_button.toggled.connect(self._channel_mode_toggled)
-        channel_row.addWidget(self.mono_mode_button)
-        channel_row.addWidget(self.stereo_mode_button)
-        channel_row.addStretch(1)
-        buses_layout.addLayout(channel_row)
-        buses_layout.addSpacing(16)
-
         self.main_bus_panel = AudioBusPanel(
             "主输出",
             buses_panel,
@@ -250,6 +220,7 @@ class SettingsPage(QWidget):
             show_volume=True,
             show_metronome_volume=True,
             disable_controls_when_unused=True,
+            channel_split_options=True,
         )
         # 兼容既有测试与保存逻辑：主输出设备下拉即原 output_combo
         self.output_combo = self.main_bus_panel.device_combo
@@ -440,23 +411,6 @@ class SettingsPage(QWidget):
         self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(language)))
         self.language_combo.blockSignals(False)
 
-    def set_channel_mode(self, mode: ChannelMode | str) -> None:
-        typed: ChannelMode = mode if mode in CHANNEL_MODES else "mono"
-        self.mono_mode_button.blockSignals(True)
-        self.stereo_mode_button.blockSignals(True)
-        self.mono_mode_button.setChecked(typed == "mono")
-        self.stereo_mode_button.setChecked(typed == "stereo")
-        self.mono_mode_button.blockSignals(False)
-        self.stereo_mode_button.blockSignals(False)
-
-    def channel_mode(self) -> ChannelMode:
-        return "stereo" if self.stereo_mode_button.isChecked() else "mono"
-
-    def _channel_mode_toggled(self, checked: bool) -> None:
-        if not checked:
-            return
-        self.channel_mode_changed.emit(self.channel_mode())
-
     def selected_output_device_name(self) -> str | None:
         selected = self.main_bus_panel.selected_device()
         if selected is None:
@@ -481,7 +435,7 @@ class SettingsPage(QWidget):
         selected_device: int | None = None,
         *,
         preferred_name: str | None = None,
-        cue_device: int | None = None,
+        cue_device: CueOutputTarget = None,
         cue_preferred_name: str | None = None,
     ) -> None:
         """刷新主输出 / 耳返设备列表，并尽量保留刷新前的选择。"""
@@ -490,7 +444,9 @@ class SettingsPage(QWidget):
             if selected_device is None and self.main_bus_panel.device_combo.count() > 0
             else selected_device
         )
-        previous_cue = (
+        if isinstance(previous_main, str):
+            previous_main = None
+        previous_cue: CueOutputTarget = (
             self.cue_bus_panel.selected_device()
             if cue_device is None and self.cue_bus_panel.device_combo.count() > 0
             else cue_device

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 DX Band
 # SPDX-License-Identifier: GPL-3.0-only
 
+from typing import Literal
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
 from dxband.audio.output_device import AudioOutputDevice
 from dxband.constants import TrackKind
 from dxband.ui.page_layout import BUTTON_ROW_SPACING
+from dxband.ui.services.settings_service import CUE_CHANNEL_TARGETS, CueOutputTarget
 
 TRACK_LABELS: dict[TrackKind, str] = {
     TrackKind.VOCALS: "人声",
@@ -24,6 +27,11 @@ TRACK_LABELS: dict[TrackKind, str] = {
     TrackKind.GUITAR: "吉他",
     TrackKind.PIANO: "钢琴",
     TrackKind.OTHER: "其他",
+}
+
+CHANNEL_SPLIT_LABELS: dict[Literal["left", "right"], str] = {
+    "left": "左声道",
+    "right": "右声道",
 }
 
 
@@ -43,11 +51,13 @@ class AudioBusPanel(QWidget):
         show_volume: bool = False,
         show_metronome_volume: bool = False,
         disable_controls_when_unused: bool = False,
+        channel_split_options: bool = False,
     ) -> None:
         super().__init__(parent)
         self._default_device_label = default_device_label
         self._show_track_routing = show_track_routing
         self._disable_controls_when_unused = disable_controls_when_unused
+        self._channel_split_options = channel_split_options
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(6)
@@ -157,7 +167,7 @@ class AudioBusPanel(QWidget):
     def set_devices(
         self,
         devices: tuple[AudioOutputDevice, ...],
-        selected_device: int | None,
+        selected_device: CueOutputTarget = None,
         *,
         preferred_name: str | None = None,
     ) -> None:
@@ -166,31 +176,41 @@ class AudioBusPanel(QWidget):
             if selected_device is None and self.device_combo.count() > 0
             else selected_device
         )
-        if preferred_name is None and preferred_device is not None:
-            preferred_name = None
         self.device_combo.blockSignals(True)
         self.device_combo.clear()
         self.device_combo.addItem(self._default_device_label, None)
         selected_index = 0
         name_match_index = 0
-        for index, device in enumerate(devices, start=1):
+        next_index = 1
+        if self._channel_split_options:
+            for channel in CUE_CHANNEL_TARGETS:
+                self.device_combo.addItem(CHANNEL_SPLIT_LABELS[channel], channel)
+                if preferred_device == channel:
+                    selected_index = next_index
+                next_index += 1
+        for device in devices:
             self.device_combo.addItem(f"{device.name}（{device.channels} 声道）", device.index)
             if preferred_name is not None and device.name == preferred_name and name_match_index == 0:
-                name_match_index = index
-            elif preferred_name is None and device.index == preferred_device:
-                selected_index = index
-        if preferred_name is not None:
+                name_match_index = next_index
+            elif (
+                preferred_name is None
+                and isinstance(preferred_device, int)
+                and device.index == preferred_device
+            ):
+                selected_index = next_index
+            next_index += 1
+        if preferred_name is not None and preferred_device not in CUE_CHANNEL_TARGETS:
             selected_index = name_match_index
         self.device_combo.setCurrentIndex(selected_index)
         self.device_combo.blockSignals(False)
         self._refresh_controls_enabled()
 
-    def selected_device(self) -> int | None:
+    def selected_device(self) -> CueOutputTarget:
         return self.device_combo.currentData()
 
     def selected_device_name(self) -> str | None:
         selected = self.selected_device()
-        if selected is None:
+        if selected is None or selected in CUE_CHANNEL_TARGETS:
             return None
         text = self.device_combo.currentText()
         if "（" in text:

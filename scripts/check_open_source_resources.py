@@ -11,7 +11,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT_ROOT / "src" / "dxband" / "resources"
-EXPECTED_RESOURCE_FILE_COUNT = 63  # docs/resource_license_inventory.md
+EXPECTED_RESOURCE_FILE_COUNT = 64  # docs/resource_license_inventory.md
 FIRST_PARTY_IMAGES = {
     "dx_band_icon.png", "dx_band_icon.ico", "dx_band_icon.icns",
     "dx_band_sidebar_logo.png",
@@ -24,7 +24,7 @@ FIRST_PARTY_VIDEOS = {
 }
 FIRST_PARTY_PAGES = {
     "web_musician/index.html", "web_singer/index.html",
-    "raw_score_preview/index.html",
+    "raw_score_preview/index.html", "jianpu_editor/index.html",
 }
 RESOURCE_NOTICES = {
     "controls/LICENSE.txt", "controls/NOTICE.md", "fontawesome/NOTICE.md",

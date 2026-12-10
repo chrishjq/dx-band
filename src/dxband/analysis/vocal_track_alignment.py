@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from itertools import pairwise
+from pathlib import Path
 from statistics import median
 from typing import Any
+
+import numpy as np
 
 from dxband.models.chord import ChordSegment, ChordTimeline
 from dxband.models.melody import MelodyChord, MelodyNote
@@ -28,14 +32,84 @@ def notes_from_events(events: dict[str, Any], duration_ms: int) -> list[MelodyNo
     return sorted(notes, key=lambda note: (note.start_ms, note.midi))
 
 
+def compute_vocal_rms_envelope(
+    vocals_path: Path, hop_ms: int = 20
+) -> tuple[list[float], int]:
+    """Decode `vocals_path` and return per-frame RMS energy and hop size in ms."""
+    try:
+        import av
+
+        container = av.open(str(vocals_path))
+        stream = container.streams.audio[0]
+        sample_rate = int(stream.rate)
+        chunks: list[np.ndarray] = []
+        for frame in container.decode(stream):
+            arr = frame.to_ndarray()
+            if arr.ndim == 2:
+                arr = arr.mean(axis=0)
+            chunks.append(arr.astype(np.float32))
+        container.close()
+    except Exception:
+        return [], hop_ms
+    if not chunks or sample_rate <= 0:
+        return [], hop_ms
+    audio = np.concatenate(chunks)
+    hop_samples = max(1, round(sample_rate * hop_ms / 1000))
+    frame_count = len(audio) // hop_samples
+    if frame_count <= 0:
+        return [], hop_ms
+    trimmed = audio[: frame_count * hop_samples].reshape(frame_count, hop_samples)
+    rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
+    return [float(value) for value in rms], hop_ms
+
+
+def _silence_threshold(envelope: Sequence[float]) -> float:
+    non_zero = [value for value in envelope if value > 0.0]
+    if not non_zero:
+        return 0.002
+    p90 = float(np.percentile(non_zero, 90))
+    return max(0.002, p90 * 0.08)
+
+
+def is_vocal_silent(
+    at_ms: int,
+    envelope: Sequence[float],
+    hop_ms: int,
+    *,
+    window_ms: int = 120,
+) -> bool:
+    """Return True when `envelope` has no vocal energy around `at_ms`."""
+    if not envelope or hop_ms <= 0:
+        return False
+    half = max(0, window_ms // 2)
+    start_idx = max(0, (at_ms - half) // hop_ms)
+    end_idx = min(len(envelope), (at_ms + half) // hop_ms + 1)
+    if start_idx >= end_idx:
+        return True
+    threshold = _silence_threshold(envelope)
+    return max(envelope[start_idx:end_idx]) < threshold
+
+
 def align_vocals_to_asr(
-    notes: list[MelodyNote], tokens: list[dict[str, Any]],
+    notes: list[MelodyNote],
+    tokens: list[dict[str, Any]],
+    *,
+    vocal_envelope: Sequence[float] | None = None,
+    hop_ms: int = 20,
 ) -> tuple[list[MelodyNote], int]:
     """One token may anchor one note; token timestamps are never moved."""
     vocal = [note for note in notes if note.source == "vocals"]
     timed = sorted((token for token in tokens if token.get("token") and
                     token.get("start_s") is not None),
                    key=lambda token: float(token["start_s"]))
+    if vocal_envelope:
+        timed = [
+            token
+            for token in timed
+            if not is_vocal_silent(
+                round(float(token["start_s"]) * 1000), vocal_envelope, hop_ms
+            )
+        ]
     rows, columns = len(timed), len(vocal)
     if not rows or not columns:
         return vocal, 0
@@ -98,6 +172,103 @@ def align_vocals_to_asr(
             end = min(end, starts[index + 1])
         result.append(note.model_copy(update={"start_ms": start, "end_ms": end}))
     return result, len(anchors)
+
+
+def repair_vocal_drift_with_envelope(
+    notes: list[MelodyNote],
+    envelope: Sequence[float],
+    hop_ms: int,
+    duration_ms: int,
+) -> list[MelodyNote]:
+    """Shift drifted vocal phrases back onto `envelope` via cross-correlation."""
+    if not notes or not envelope or hop_ms <= 0:
+        return notes
+    env = np.asarray(envelope, dtype=np.float32)
+    vocal_indices = [idx for idx, note in enumerate(notes) if note.source == "vocals"]
+    if len(vocal_indices) < 4:
+        return notes
+    vocal_notes = [notes[idx] for idx in vocal_indices]
+    phrases = _phrases(vocal_notes)
+    max_lag_frames = max(1, 1600 // hop_ms)
+    min_shift_ms = 240
+    updated_vocal = list(vocal_notes)
+
+    for p_idx, phrase in enumerate(phrases):
+        if len(phrase) < 4:
+            continue
+        first_idx = phrase[0][0]
+        p_start_ms = phrase[0][1].start_ms
+        p_end_ms = max(n.end_ms for _, n in phrase)
+        f0 = max(0, p_start_ms // hop_ms)
+        f1 = min(len(env), p_end_ms // hop_ms + 1)
+        if f1 - f0 < 10:
+            continue
+        mask = np.zeros(f1 - f0, dtype=np.float32)
+        for _, note in phrase:
+            n0 = max(0, note.start_ms // hop_ms - f0)
+            n1 = min(len(mask), max(n0 + 1, note.end_ms // hop_ms - f0))
+            mask[n0:n1] = 1.0
+        mask_centered = mask - mask.mean()
+        mask_norm = float(np.linalg.norm(mask_centered))
+        if mask_norm <= 1e-6:
+            continue
+
+        def corr_at(
+            lag_frames: int,
+            *,
+            f0: int = f0,
+            f1: int = f1,
+            mask_c: np.ndarray = mask_centered,
+            mask_n: float = mask_norm,
+        ) -> float:
+            j0 = f0 + lag_frames
+            j1 = f1 + lag_frames
+            if j0 < 0 or j1 > len(env):
+                return -1.0
+            seg = env[j0:j1]
+            seg_c = seg - seg.mean()
+            seg_norm = float(np.linalg.norm(seg_c))
+            if seg_norm <= 1e-6:
+                return -1.0
+            return float(np.dot(mask_c, seg_c) / (mask_n * seg_norm))
+
+        zero_corr = corr_at(0)
+        best_lag = 0
+        best_corr = zero_corr
+        for lag in range(-max_lag_frames, max_lag_frames + 1):
+            c = corr_at(lag)
+            if c > best_corr:
+                best_corr = c
+                best_lag = lag
+        shift_ms = best_lag * hop_ms
+        if abs(shift_ms) < min_shift_ms or best_corr < 0.40 or best_corr - zero_corr < 0.15:
+            continue
+
+        min_allowed_start = (
+            updated_vocal[first_idx - 1].end_ms if p_idx > 0 and first_idx > 0 else 0
+        )
+        max_allowed_end = (
+            phrases[p_idx + 1][0][1].start_ms
+            if p_idx + 1 < len(phrases)
+            else duration_ms
+        )
+        if p_start_ms + shift_ms < min_allowed_start:
+            shift_ms = min_allowed_start - p_start_ms
+        if p_end_ms + shift_ms > max_allowed_end:
+            shift_ms = max_allowed_end - p_end_ms
+        if abs(shift_ms) < min_shift_ms:
+            continue
+        for local_idx, note in phrase:
+            new_start = max(0, min(duration_ms - 1, note.start_ms + shift_ms))
+            new_end = max(new_start + 1, min(duration_ms, note.end_ms + shift_ms))
+            updated_vocal[local_idx] = note.model_copy(
+                update={"start_ms": new_start, "end_ms": new_end}
+            )
+
+    result = list(notes)
+    for orig_idx, new_note in zip(vocal_indices, updated_vocal, strict=True):
+        result[orig_idx] = new_note
+    return sorted(result, key=lambda note: (note.start_ms, note.midi))
 
 
 def _phrases(notes: list[MelodyNote]) -> list[list[tuple[int, MelodyNote]]]:
@@ -190,7 +361,7 @@ def _local_vocal_anchors(
         if len(sources) >= 2 and len(targets) >= 2 and offsets:
             center = median(offsets)
             inliers = [item for item in offsets if abs(item - center) <= 220]
-            if len(inliers) >= 2 and abs(median(inliers)) <= 750:
+            if len(inliers) >= 2 and abs(median(inliers)) <= 450:
                 anchors.append(((start + end) / 2, median(inliers)))
     return anchors
 

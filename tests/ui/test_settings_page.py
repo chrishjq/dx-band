@@ -58,22 +58,30 @@ def test_refresh_output_devices_keeps_current_selection(qtbot: QtBot) -> None:
     assert page.output_combo.itemData(3) == 3
 
 
-def test_channel_mode_buttons_emit_user_changes(qtbot: QtBot) -> None:
+def test_cue_output_offers_channel_split_options(qtbot: QtBot) -> None:
     page = SettingsPage()
     qtbot.addWidget(page)
-    changes: list[str] = []
-    page.channel_mode_changed.connect(changes.append)
+    page.set_values(_settings(1), (_device(1, "内置扬声器"), _device(2, "调音台")))
+    application_changes: list[ApplicationSettings] = []
+    page.save_requested.connect(application_changes.append)
 
-    assert page.channel_mode() == "mono"
-    page.set_channel_mode("stereo")
-    assert page.channel_mode() == "stereo"
-    assert changes == []
+    cue_combo = page.cue_bus_panel.device_combo
+    assert cue_combo.itemText(0) == "不使用（仅主输出）"
+    assert cue_combo.itemData(0) is None
+    assert cue_combo.itemText(1) == "左声道"
+    assert cue_combo.itemData(1) == "left"
+    assert cue_combo.itemText(2) == "右声道"
+    assert cue_combo.itemData(2) == "right"
+    assert cue_combo.itemData(3) == 1
 
-    page.mono_mode_button.click()
-    assert page.channel_mode() == "mono"
-    assert changes == ["mono"]
-    page.stereo_mode_button.click()
-    assert changes == ["mono", "stereo"]
+    cue_combo.setCurrentIndex(1)
+    assert application_changes[-1].cue_audio_output_device == "left"
+    assert page.cue_bus_panel.volume_slider is not None
+    assert page.cue_bus_panel.volume_slider.isEnabled()
+
+    cue_combo.setCurrentIndex(0)
+    assert application_changes[-1].cue_audio_output_device is None
+    assert not page.cue_bus_panel.volume_slider.isEnabled()
 
 
 def test_language_selection_is_persisted_and_emits_only_user_changes(

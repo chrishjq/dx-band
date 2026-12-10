@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
 )
 
 TrackChannel = Literal["left", "right"]
-CHANNEL_LABELS: dict[TrackChannel, str] = {"left": "左", "right": "右"}
 
 from dxband.constants import MUSICIAN_FONT_SIZE_MIN, TrackKind
 from dxband.ui.page_layout import (
@@ -37,10 +36,8 @@ from dxband.ui.screen import ScreenDescriptor
 from dxband.ui.services.audience_font_library import AudienceFontResource
 from dxband.ui.services.background_video_library import BackgroundVideoResource
 from dxband.ui.services.settings_service import (
-    CHANNEL_MODES,
     METRONOME_MODES,
     BackgroundVideoSettings,
-    ChannelMode,
     MetronomeMode,
 )
 from dxband.ui.widgets.output_screen_button import OutputScreenButton
@@ -97,7 +94,6 @@ class PlaybackPage(QWidget):
         self._duration_ms = 0
         self._original_bpm = 0
         self._metronome_mode: MetronomeMode = "off"
-        self._channel_mode: ChannelMode = "mono"
         if playlist_panel is None:
             layout = create_page_layout(self)
         else:
@@ -296,7 +292,6 @@ class PlaybackPage(QWidget):
         self.track_checks: dict[TrackKind, TrackMuteButton] = {}
         self.track_volume_sliders: dict[TrackKind, dict[TrackChannel, QSlider]] = {}
         self.track_volume_labels: dict[TrackKind, dict[TrackChannel, QLabel]] = {}
-        self.track_channel_labels: dict[TrackKind, dict[TrackChannel, QLabel]] = {}
         self._available_tracks = set(TrackKind)
         for track in TrackKind:
             track_row = QHBoxLayout()
@@ -313,52 +308,36 @@ class PlaybackPage(QWidget):
                 0,
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             )
-            channel_column = QVBoxLayout()
-            channel_column.setContentsMargins(0, 0, 0, 0)
-            channel_column.setSpacing(2)
             self.track_volume_sliders[track] = {}
             self.track_volume_labels[track] = {}
-            self.track_channel_labels[track] = {}
-            for channel in ("left", "right"):
-                channel_row = QHBoxLayout()
-                channel_row.setContentsMargins(0, 0, 0, 0)
-                channel_row.setSpacing(5)
-                channel_name = CHANNEL_LABELS[channel]
-                channel_label = QLabel(channel_name, tracks_box)
-                channel_label.setObjectName("channelLabel")
-                channel_label.setMinimumWidth(14)
-                channel_label.setAlignment(
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            track_slider = QSlider(Qt.Orientation.Horizontal, tracks_box)
+            track_slider.setRange(0, 150)
+            track_slider.setSingleStep(10)
+            track_slider.setPageStep(10)
+            track_slider.setTickInterval(10)
+            track_slider.setValue(100)
+            track_slider.setMinimumWidth(58)
+            track_slider.setFixedHeight(18)
+            track_slider.setAccessibleName(f"{TRACK_NAMES[track]}轨音量")
+            track_slider.setToolTip(f"调整{TRACK_NAMES[track]}轨音量")
+            track_slider.valueChanged.connect(
+                lambda percentage, selected=track: (
+                    self._track_volume_changed(selected, "left", percentage)
                 )
-                self.track_channel_labels[track][channel] = channel_label
-                channel_row.addWidget(channel_label)
-                track_slider = QSlider(Qt.Orientation.Horizontal, tracks_box)
-                track_slider.setRange(0, 150)
-                track_slider.setSingleStep(10)
-                track_slider.setPageStep(10)
-                track_slider.setTickInterval(10)
-                track_slider.setValue(100)
-                track_slider.setMinimumWidth(58)
-                track_slider.setFixedHeight(18)
-                track_slider.setAccessibleName(f"{TRACK_NAMES[track]}轨{channel_name}声道音量")
-                track_slider.setToolTip(f"调整{TRACK_NAMES[track]}轨{channel_name}声道音量")
-                track_slider.valueChanged.connect(
-                    lambda percentage, selected=track, selected_channel=channel: (
-                        self._track_volume_changed(selected, selected_channel, percentage)
-                    )
-                )
-                self.track_volume_sliders[track][channel] = track_slider
-                channel_row.addWidget(track_slider, 1)
-                track_label = QLabel("100%", tracks_box)
-                track_label.setObjectName("volumeValue")
-                track_label.setMinimumWidth(34)
-                track_label.setAlignment(
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-                )
-                self.track_volume_labels[track][channel] = track_label
-                channel_row.addWidget(track_label)
-                channel_column.addLayout(channel_row)
-            track_row.addLayout(channel_column, 1)
+            )
+            # 左右声道共用同一滑轨值；保留 right 键以兼容既有增益读写。
+            self.track_volume_sliders[track]["left"] = track_slider
+            self.track_volume_sliders[track]["right"] = track_slider
+            track_row.addWidget(track_slider, 1)
+            track_label = QLabel("100%", tracks_box)
+            track_label.setObjectName("volumeValue")
+            track_label.setMinimumWidth(34)
+            track_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            self.track_volume_labels[track]["left"] = track_label
+            self.track_volume_labels[track]["right"] = track_label
+            track_row.addWidget(track_label)
             track_buttons.addLayout(track_row)
         tracks_layout.addLayout(track_buttons)
         tracks_layout.addStretch(1)
@@ -560,54 +539,41 @@ class PlaybackPage(QWidget):
             self.metronome_volume_caption,
             5,
             0,
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
         )
-        metronome_channels = QVBoxLayout()
-        metronome_channels.setContentsMargins(0, 0, 0, 0)
-        metronome_channels.setSpacing(2)
-        self.metronome_volume_sliders: dict[TrackChannel, QSlider] = {}
-        self.metronome_volume_labels: dict[TrackChannel, QLabel] = {}
-        self.metronome_channel_labels: dict[TrackChannel, QLabel] = {}
-        for channel in ("left", "right"):
-            channel_row = QHBoxLayout()
-            channel_row.setContentsMargins(0, 0, 0, 0)
-            channel_row.setSpacing(5)
-            channel_name = CHANNEL_LABELS[channel]
-            channel_label = QLabel(channel_name, musician_panel)
-            channel_label.setObjectName("channelLabel")
-            channel_label.setMinimumWidth(14)
-            channel_label.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            )
-            self.metronome_channel_labels[channel] = channel_label
-            channel_row.addWidget(channel_label)
-            click_slider = QSlider(Qt.Orientation.Horizontal, musician_panel)
-            click_slider.setRange(0, 150)
-            click_slider.setSingleStep(10)
-            click_slider.setPageStep(10)
-            click_slider.setTickInterval(10)
-            click_slider.setValue(100)
-            click_slider.setMinimumWidth(58)
-            click_slider.setFixedHeight(18)
-            click_slider.setAccessibleName(f"拍子机{channel_name}声道音量")
-            click_slider.setToolTip(f"调整拍子机{channel_name}声道音量")
-            click_slider.valueChanged.connect(
-                lambda percentage, selected_channel=channel: (
-                    self._metronome_volume_changed(selected_channel, percentage)
-                )
-            )
-            self.metronome_volume_sliders[channel] = click_slider
-            channel_row.addWidget(click_slider, 1)
-            click_label = QLabel("100%", musician_panel)
-            click_label.setObjectName("volumeValue")
-            click_label.setMinimumWidth(34)
-            click_label.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            )
-            self.metronome_volume_labels[channel] = click_label
-            channel_row.addWidget(click_label)
-            metronome_channels.addLayout(channel_row)
-        musician_grid.addLayout(metronome_channels, 5, 1)
+        click_slider = QSlider(Qt.Orientation.Horizontal, musician_panel)
+        click_slider.setRange(0, 150)
+        click_slider.setSingleStep(10)
+        click_slider.setPageStep(10)
+        click_slider.setTickInterval(10)
+        click_slider.setValue(100)
+        click_slider.setMinimumWidth(58)
+        click_slider.setFixedHeight(18)
+        click_slider.setAccessibleName("拍子机音量")
+        click_slider.setToolTip("调整拍子机音量")
+        click_slider.valueChanged.connect(
+            lambda percentage: self._metronome_volume_changed("left", percentage)
+        )
+        click_label = QLabel("100%", musician_panel)
+        click_label.setObjectName("volumeValue")
+        click_label.setMinimumWidth(34)
+        click_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        metronome_volume_row = QHBoxLayout()
+        metronome_volume_row.setContentsMargins(0, 0, 0, 0)
+        metronome_volume_row.setSpacing(5)
+        metronome_volume_row.addWidget(click_slider, 1)
+        metronome_volume_row.addWidget(click_label)
+        self.metronome_volume_sliders: dict[TrackChannel, QSlider] = {
+            "left": click_slider,
+            "right": click_slider,
+        }
+        self.metronome_volume_labels: dict[TrackChannel, QLabel] = {
+            "left": click_label,
+            "right": click_label,
+        }
+        musician_grid.addLayout(metronome_volume_row, 5, 1)
         musician_layout.addLayout(musician_grid)
         musician_layout.addStretch(1)
         channels.addWidget(musician_panel, 1)
@@ -1002,39 +968,32 @@ class PlaybackPage(QWidget):
             check.blockSignals(False)
             self._update_track_volume_enabled(track)
 
-    def set_channel_mode(self, mode: ChannelMode | str) -> None:
-        typed: ChannelMode = mode if mode in CHANNEL_MODES else "mono"
-        self._channel_mode = typed
-        self._apply_channel_mode_visibility()
-
-    def channel_mode(self) -> ChannelMode:
-        return self._channel_mode
-
     def set_track_gains_db(
         self,
         values: dict[TrackKind, float | tuple[float, float]],
     ) -> None:
         for track, channel_sliders in self.track_volume_sliders.items():
             left_db, right_db = self._normalize_channel_gains_db(values.get(track, 0.0))
-            for channel, gain_db in (("left", left_db), ("right", right_db)):
-                percentage = 0 if gain_db <= -96.0 else round(100 * math.pow(10.0, gain_db / 20.0))
-                percentage = self._snap_track_volume(percentage)
-                slider = channel_sliders[channel]
-                slider.blockSignals(True)
-                slider.setValue(percentage)
-                slider.blockSignals(False)
-                self.track_volume_labels[track][channel].setText(f"{percentage}%")
-
-    def set_metronome_gains_db(self, value: float | tuple[float, float]) -> None:
-        left_db, right_db = self._normalize_channel_gains_db(value)
-        for channel, gain_db in (("left", left_db), ("right", right_db)):
-            percentage = 0 if gain_db <= -96.0 else round(100 * math.pow(10.0, gain_db / 20.0))
+            # 单滑轨：左右取线性平均后显示。
+            mono_db = self._average_gain_db(left_db, right_db)
+            percentage = 0 if mono_db <= -96.0 else round(100 * math.pow(10.0, mono_db / 20.0))
             percentage = self._snap_track_volume(percentage)
-            slider = self.metronome_volume_sliders[channel]
+            slider = channel_sliders["left"]
             slider.blockSignals(True)
             slider.setValue(percentage)
             slider.blockSignals(False)
-            self.metronome_volume_labels[channel].setText(f"{percentage}%")
+            self.track_volume_labels[track]["left"].setText(f"{percentage}%")
+
+    def set_metronome_gains_db(self, value: float | tuple[float, float]) -> None:
+        left_db, right_db = self._normalize_channel_gains_db(value)
+        mono_db = self._average_gain_db(left_db, right_db)
+        percentage = 0 if mono_db <= -96.0 else round(100 * math.pow(10.0, mono_db / 20.0))
+        percentage = self._snap_track_volume(percentage)
+        slider = self.metronome_volume_sliders["left"]
+        slider.blockSignals(True)
+        slider.setValue(percentage)
+        slider.blockSignals(False)
+        self.metronome_volume_labels["left"].setText(f"{percentage}%")
 
     def set_available_tracks(self, tracks: set[TrackKind]) -> None:
         """隐藏旧四轨歌曲包中不存在的六轨控件。"""
@@ -1059,34 +1018,30 @@ class PlaybackPage(QWidget):
         channel: TrackChannel,
         percentage: int,
     ) -> None:
+        del channel
         percentage = self._snap_track_volume(percentage)
-        channels: tuple[TrackChannel, ...] = (
-            ("left", "right") if self._channel_mode == "mono" else (channel,)
-        )
         gain_db = -96.0 if percentage == 0 else 20.0 * math.log10(percentage / 100.0)
-        for selected in channels:
-            slider = self.track_volume_sliders[track][selected]
-            if slider.value() != percentage:
-                slider.blockSignals(True)
-                slider.setValue(percentage)
-                slider.blockSignals(False)
-            self.track_volume_labels[track][selected].setText(f"{percentage}%")
-            self.track_gain_requested.emit(track.value, selected, gain_db)
+        slider = self.track_volume_sliders[track]["left"]
+        if slider.value() != percentage:
+            slider.blockSignals(True)
+            slider.setValue(percentage)
+            slider.blockSignals(False)
+        self.track_volume_labels[track]["left"].setText(f"{percentage}%")
+        self.track_gain_requested.emit(track.value, "left", gain_db)
+        self.track_gain_requested.emit(track.value, "right", gain_db)
 
     def _metronome_volume_changed(self, channel: TrackChannel, percentage: int) -> None:
+        del channel
         percentage = self._snap_track_volume(percentage)
-        channels: tuple[TrackChannel, ...] = (
-            ("left", "right") if self._channel_mode == "mono" else (channel,)
-        )
         gain_db = -96.0 if percentage == 0 else 20.0 * math.log10(percentage / 100.0)
-        for selected in channels:
-            slider = self.metronome_volume_sliders[selected]
-            if slider.value() != percentage:
-                slider.blockSignals(True)
-                slider.setValue(percentage)
-                slider.blockSignals(False)
-            self.metronome_volume_labels[selected].setText(f"{percentage}%")
-            self.metronome_gain_requested.emit(selected, gain_db)
+        slider = self.metronome_volume_sliders["left"]
+        if slider.value() != percentage:
+            slider.blockSignals(True)
+            slider.setValue(percentage)
+            slider.blockSignals(False)
+        self.metronome_volume_labels["left"].setText(f"{percentage}%")
+        self.metronome_gain_requested.emit("left", gain_db)
+        self.metronome_gain_requested.emit("right", gain_db)
 
     def _track_mute_changed(self, track: TrackKind, muted: bool) -> None:
         self._update_track_volume_enabled(track)
@@ -1097,55 +1052,23 @@ class PlaybackPage(QWidget):
             track in self._available_tracks
             and not self.track_checks[track].isChecked()
         )
-        for channel in ("left", "right"):
-            self.track_channel_labels[track][channel].setEnabled(enabled)
-            self.track_volume_sliders[track][channel].setEnabled(enabled)
-            self.track_volume_labels[track][channel].setEnabled(enabled)
+        self.track_volume_sliders[track]["left"].setEnabled(enabled)
+        self.track_volume_labels[track]["left"].setEnabled(enabled)
 
     def _apply_channel_mode_visibility(self) -> None:
-        stereo = self._channel_mode == "stereo"
+        """播放控制固定为单滑轨。"""
         for track in TrackKind:
             available = track in self._available_tracks
-            for channel in ("left", "right"):
-                show_slider = available and (stereo or channel == "left")
-                self.track_channel_labels[track][channel].setVisible(available and stereo)
-                self.track_volume_sliders[track][channel].setVisible(show_slider)
-                self.track_volume_labels[track][channel].setVisible(show_slider)
-                name = TRACK_NAMES[track]
-                if stereo:
-                    channel_name = CHANNEL_LABELS[channel]
-                    self.track_volume_sliders[track][channel].setAccessibleName(
-                        f"{name}轨{channel_name}声道音量"
-                    )
-                    self.track_volume_sliders[track][channel].setToolTip(
-                        f"调整{name}轨{channel_name}声道音量"
-                    )
-                else:
-                    self.track_volume_sliders[track][channel].setAccessibleName(f"{name}轨音量")
-                    self.track_volume_sliders[track][channel].setToolTip(f"调整{name}轨音量")
+            self.track_volume_sliders[track]["left"].setVisible(available)
+            self.track_volume_labels[track]["left"].setVisible(available)
         self._apply_metronome_volume_visibility()
 
     def _apply_metronome_volume_visibility(self) -> None:
-        """拍子机关闭时隐藏音量；开启时按单声道/立体声显示。"""
+        """拍子机关闭时隐藏音量；开启时显示单个音量滑轨。"""
         enabled = self._metronome_mode != "off"
-        stereo = self._channel_mode == "stereo"
         self.metronome_volume_caption.setVisible(enabled)
-        for channel in ("left", "right"):
-            show_slider = enabled and (stereo or channel == "left")
-            self.metronome_channel_labels[channel].setVisible(enabled and stereo)
-            self.metronome_volume_sliders[channel].setVisible(show_slider)
-            self.metronome_volume_labels[channel].setVisible(show_slider)
-            if stereo:
-                channel_name = CHANNEL_LABELS[channel]
-                self.metronome_volume_sliders[channel].setAccessibleName(
-                    f"拍子机{channel_name}声道音量"
-                )
-                self.metronome_volume_sliders[channel].setToolTip(
-                    f"调整拍子机{channel_name}声道音量"
-                )
-            else:
-                self.metronome_volume_sliders[channel].setAccessibleName("拍子机音量")
-                self.metronome_volume_sliders[channel].setToolTip("调整拍子机音量")
+        self.metronome_volume_sliders["left"].setVisible(enabled)
+        self.metronome_volume_labels["left"].setVisible(enabled)
 
     @staticmethod
     def _snap_track_volume(percentage: int) -> int:
@@ -1158,6 +1081,15 @@ class PlaybackPage(QWidget):
         if isinstance(value, tuple):
             return float(value[0]), float(value[1])
         return float(value), float(value)
+
+    @staticmethod
+    def _average_gain_db(left_db: float, right_db: float) -> float:
+        left_linear = 0.0 if left_db <= -96.0 else math.pow(10.0, left_db / 20.0)
+        right_linear = 0.0 if right_db <= -96.0 else math.pow(10.0, right_db / 20.0)
+        average = (left_linear + right_linear) / 2.0
+        if average <= 0.0:
+            return -96.0
+        return 20.0 * math.log10(average)
 
     def set_lyrics_preview(self, current: str, next_text: str) -> None:
         self.current_lyric_label.setText(current.strip() or "—")

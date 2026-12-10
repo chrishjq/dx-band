@@ -38,12 +38,15 @@ from dxband.lyrics.character_timing import (
     unique_character_indices,
 )
 from dxband.lyrics.instrumental_markers import instrumental_marker_label
+from dxband.lyrics.jianpu_score_editor import build_jianpu_editor_state
 from dxband.lyrics.musician_bar_rows import MusicianBarRow, build_musician_bar_rows
 from dxband.models.chord import ChordSegment, ChordTimeline
 from dxband.models.lyric import LyricLine, LyricsDocument, WordTiming
+from dxband.models.melody import MelodyDocument
 from dxband.ui.page_layout import set_button_icon
 from dxband.ui.public_messages import public_message
 from dxband.ui.widgets.analysis_progress import analysis_progress
+from dxband.ui.widgets.jianpu_score_editor_widget import JianpuScoreEditorWidget
 
 
 def _chord_character_index(line: LyricLine, timestamp_ms: int) -> int:
@@ -305,6 +308,7 @@ class ChordEditDialog(QDialog):
     reanalysis_requested = Signal()
     analysis_running_changed = Signal(bool)
     status_changed = Signal(str)
+    seek_requested = Signal(int)
 
     _MODES = (
         ("级数谱", "degree"),
@@ -328,10 +332,12 @@ class ChordEditDialog(QDialog):
         beat_times_ms: tuple[int, ...] | list[int] = (),
         downbeat_times_ms: tuple[int, ...] | list[int] = (),
         beats_per_bar: int | None = None,
+        melody: MelodyDocument | None = None,
     ) -> None:
         super().__init__(parent)
         self.timeline = timeline or ChordTimeline()
         self.document = document
+        self.melody = melody
         self.title = title
         self.original_key = original_key
         self.duration_ms = duration_ms
@@ -385,9 +391,24 @@ class ChordEditDialog(QDialog):
             initial_mode = "chord"
         selected = self.mode_combo.findData(initial_mode)
         self.mode_combo.setCurrentIndex(max(0, selected))
-        self.mode_combo.currentIndexChanged.connect(self._render_timeline)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         toolbar.addWidget(self.mode_combo)
         self._update_key_options()
+        toolbar.addSpacing(8)
+        self.shift_lyrics_left_button = QPushButton("← 前移歌词", self)
+        self.shift_lyrics_left_button.setObjectName("shiftLyricsLeftButton")
+        self.shift_lyrics_left_button.setToolTip("将选中的歌词整体前移一个音符位置 (←)")
+        self.shift_lyrics_right_button = QPushButton("后移歌词 →", self)
+        self.shift_lyrics_right_button.setObjectName("shiftLyricsRightButton")
+        self.shift_lyrics_right_button.setToolTip("将选中的歌词整体后移一个音符位置 (→)")
+        self.undo_button = QPushButton("撤销", self)
+        set_button_icon(self.undo_button, "undo.svg")
+        self.redo_button = QPushButton("重做", self)
+        set_button_icon(self.redo_button, "redo.svg")
+        toolbar.addWidget(self.shift_lyrics_left_button)
+        toolbar.addWidget(self.shift_lyrics_right_button)
+        toolbar.addWidget(self.undo_button)
+        toolbar.addWidget(self.redo_button)
         toolbar.addSpacing(12)
         toolbar.addWidget(QLabel("搜索歌词", self))
         self.lyric_search_edit = QLineEdit(self)
@@ -432,6 +453,17 @@ class ChordEditDialog(QDialog):
         self.lyrics_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         self.lyrics_scroll.setWidget(self.scroll_content)
         root.addWidget(self.lyrics_scroll, 1)
+
+        self._root_layout = root
+        self._jianpu_editor: JianpuScoreEditorWidget | None = None
+        self.shift_lyrics_left_button.clicked.connect(
+            lambda: self._ensure_jianpu_editor().shift_selected_lyrics(-1)
+        )
+        self.shift_lyrics_right_button.clicked.connect(
+            lambda: self._ensure_jianpu_editor().shift_selected_lyrics(1)
+        )
+        self.undo_button.clicked.connect(lambda: self._ensure_jianpu_editor().undo())
+        self.redo_button.clicked.connect(lambda: self._ensure_jianpu_editor().redo())
 
         footer = QHBoxLayout()
         initial_status = "" if embedded else "每拍可修改和弦与歌词，保存后写入歌曲包"
@@ -481,11 +513,14 @@ class ChordEditDialog(QDialog):
         beat_times_ms: tuple[int, ...] | list[int] | None = None,
         downbeat_times_ms: tuple[int, ...] | list[int] | None = None,
         beats_per_bar: int | None = None,
+        melody: MelodyDocument | None = None,
     ) -> None:
         """Refresh the chord preview from the current lyric draft."""
         self.document = document
         self.title = title
         self.original_key = original_key
+        if melody is not None:
+            self.melody = melody
         if beat_times_ms is not None:
             self.beat_times_ms = tuple(beat_times_ms)
         if downbeat_times_ms is not None:
@@ -582,6 +617,10 @@ class ChordEditDialog(QDialog):
         line_id, character_index = self._lyric_search_matches[
             self._lyric_search_index
         ]
+        if self._uses_jianpu_editor():
+            self._ensure_jianpu_editor().reveal_lyric(line_id, character_index)
+            self._update_lyric_search_controls()
+            return
         query = self.lyric_search_edit.text().strip().casefold()
         target: QWidget | None = None
         for row, controls in zip(self._beat_rows, self.beat_rows, strict=True):
@@ -749,6 +788,9 @@ class ChordEditDialog(QDialog):
     def set_position_ms(self, position_ms: int, *, force_reveal: bool = False) -> None:
         """Highlight and reveal the four-bar editor cell containing playback."""
         self._last_position_ms = position_ms
+        if self._uses_jianpu_editor():
+            self._ensure_jianpu_editor().set_position_ms(position_ms)
+            return
         if not self.beat_rows or not self.downbeat_times_ms:
             return
         measure_index = max(0, bisect_right(self.downbeat_times_ms, position_ms) - 1)
@@ -776,7 +818,87 @@ class ChordEditDialog(QDialog):
         if self._last_position_ms is not None:
             self.set_position_ms(self._last_position_ms, force_reveal=True)
 
+    def _ensure_jianpu_editor(self) -> JianpuScoreEditorWidget:
+        if self._jianpu_editor is None:
+            editor = JianpuScoreEditorWidget(self)
+            editor.state_changed.connect(self._on_jianpu_state_changed)
+            editor.status_message.connect(self._show_status)
+            editor.selection_changed.connect(self._update_jianpu_toolbar_state)
+            editor.seek_requested.connect(self.seek_requested)
+            insert_index = self._root_layout.indexOf(self.lyrics_scroll) + 1
+            self._root_layout.insertWidget(insert_index, editor, 1)
+            self._jianpu_editor = editor
+        return self._jianpu_editor
+
+    @property
+    def jianpu_editor(self) -> JianpuScoreEditorWidget:
+        return self._ensure_jianpu_editor()
+
+    def _uses_jianpu_editor(self) -> bool:
+        return self.melody is not None and bool(self.melody.bars)
+
+    def _on_mode_changed(self) -> None:
+        if self._uses_jianpu_editor():
+            self._ensure_jianpu_editor().set_mode(self.current_mode())
+            return
+        self._render_timeline()
+
+    def _update_jianpu_toolbar_state(self, selected_count: int = 0) -> None:
+        active = self._uses_jianpu_editor()
+        for button in (
+            self.shift_lyrics_left_button,
+            self.shift_lyrics_right_button,
+            self.undo_button,
+            self.redo_button,
+        ):
+            button.setVisible(active)
+        if not active:
+            return
+        has_selection = selected_count > 0
+        self.shift_lyrics_left_button.setEnabled(has_selection)
+        self.shift_lyrics_right_button.setEnabled(has_selection)
+        state = self._jianpu_editor.state if self._jianpu_editor is not None else None
+        self.undo_button.setEnabled(state.can_undo if state is not None else False)
+        self.redo_button.setEnabled(state.can_redo if state is not None else False)
+
+    def _on_jianpu_state_changed(self) -> None:
+        if self._jianpu_editor is None or self._jianpu_editor.state is None:
+            return
+        state = self._jianpu_editor.state
+        previous_lyrics = self.document
+        timeline, melody, lyrics = state.export_documents()
+        self.timeline = timeline
+        self.melody = melody
+        self.document = lyrics
+        self._update_jianpu_toolbar_state(len(self._jianpu_editor.selected_unit_ids))
+        if lyrics != previous_lyrics:
+            self.lyrics_changed.emit(lyrics)
+
     def _render_timeline(self) -> None:
+        use_jianpu = self._uses_jianpu_editor()
+        if self._jianpu_editor is not None:
+            self._jianpu_editor.setVisible(use_jianpu)
+        self.lyrics_scroll.setVisible(not use_jianpu)
+        selected_count = (
+            len(self._jianpu_editor.selected_unit_ids)
+            if self._jianpu_editor is not None
+            else 0
+        )
+        self._update_jianpu_toolbar_state(selected_count)
+        if use_jianpu:
+            assert self.melody is not None
+            jianpu_widget = self._ensure_jianpu_editor()
+            jianpu_widget.setVisible(True)
+            state = build_jianpu_editor_state(
+                self.melody,
+                self.timeline,
+                self.document,
+                self.original_key,
+                self.duration_ms,
+            )
+            jianpu_widget.set_state(state, self.current_mode())
+            self._update_lyric_search(reveal=False)
+            return
         pending_lyrics = (
             tuple(tuple(editor.text() for editor in row.lyric_editors) for row in self.beat_rows)
             if self._pending_lyric_cut else ()
@@ -1813,13 +1935,30 @@ class ChordEditDialog(QDialog):
         self.save_button.setEnabled(not running)
         self.mode_combo.setEnabled(not running)
         self.lyrics_scroll.setEnabled(not running)
+        if self._jianpu_editor is not None:
+            self._jianpu_editor.setEnabled(not running)
         self.analysis_running_changed.emit(running)
 
-    def apply_reanalysis(self, timeline: ChordTimeline) -> None:
+    def apply_reanalysis(
+        self,
+        timeline: ChordTimeline,
+        melody: MelodyDocument | None = None,
+    ) -> None:
         self.timeline = timeline
+        if melody is not None:
+            self.melody = melody
+        elif self.melody is not None:
+            self.melody = self.melody.model_copy(update={"chords": []})
         self._manual_instrumental_starts.clear()
         self.set_analysis_running(False)
         self._render_timeline()
+        if (
+            self._uses_jianpu_editor()
+            and self._jianpu_editor is not None
+            and self._jianpu_editor.state is not None
+        ):
+            _, exported_melody, _ = self._jianpu_editor.state.export_documents()
+            self.melody = exported_melody
         self._show_status(f"重新识别完成，共 {len(timeline.segments)} 个和弦（尚未保存）")
 
     def show_reanalysis_error(self, message: str) -> None:

@@ -36,7 +36,6 @@ from dxband.ui.services.audience_font_library import AudienceFontLibrary
 from dxband.ui.services.background_video_library import BackgroundVideoLibrary
 from dxband.ui.services.screen_manager import ScreenManager
 from dxband.ui.services.settings_service import (
-    CHANNEL_MODES,
     ApplicationSettings,
     BackgroundVideoSettings,
     ChannelMode,
@@ -86,12 +85,10 @@ class PlaybackController(QObject):
             track: self._snap_channel_gains_db(mix_settings.track_gain_db.get(track, (0.0, 0.0)))
             for track in TrackKind
         }
-        self._mix_channel_mode: ChannelMode = (
-            mix_settings.channel_mode if mix_settings.channel_mode in CHANNEL_MODES else "mono"
-        )
+        # 播放控制仅提供单滑轨；左右声道增益始终保持一致。
+        self._mix_channel_mode: ChannelMode = "mono"
         self._mix_metronome_gain_db = self._snap_channel_gains_db(mix_settings.metronome_gain_db)
-        if self._mix_channel_mode == "mono":
-            self._collapse_gains_to_mono()
+        self._collapse_gains_to_mono()
         self._mix_volume = mix_settings.master_volume
         self._mix_main_tracks = frozenset(TrackKind)
         self._mix_cue_tracks = frozenset(mix_settings.cue_tracks)
@@ -175,7 +172,6 @@ class PlaybackController(QObject):
         )
         self.page.set_track_mutes(self._mix_muted)
         self.page.set_track_gains_db(self._mix_gain_db)
-        self.page.set_channel_mode(self._mix_channel_mode)
         self.page.set_metronome_gains_db(self._mix_metronome_gain_db)
         self.page.set_master_volume(self._mix_volume)
         self.screen_manager.set_offsets(
@@ -482,7 +478,6 @@ class PlaybackController(QObject):
         self.page.set_available_tracks(set(pcm.tracks))
         self.page.set_track_mutes(default_mutes)
         self.page.set_track_gains_db(self._mix_gain_db)
-        self.page.set_channel_mode(self._mix_channel_mode)
         self.page.set_metronome_gains_db(self._mix_metronome_gain_db)
         self.page.set_playback_state(PlaybackState.STOPPED.value)
         self._playback_state = PlaybackState.STOPPED.value
@@ -580,18 +575,6 @@ class PlaybackController(QObject):
                 value_db,
                 channel="left" if channel == "left" else "right",
             )
-        self._save_mixer_settings()
-
-    def apply_channel_mode(self, mode: ChannelMode | str) -> None:
-        typed: ChannelMode = mode if mode in CHANNEL_MODES else "mono"
-        previous = self._mix_channel_mode
-        self._mix_channel_mode = typed
-        if typed == "mono" and previous != "mono":
-            self._collapse_gains_to_mono()
-            self._apply_gains_to_engine()
-            self.page.set_track_gains_db(self._mix_gain_db)
-            self.page.set_metronome_gains_db(self._mix_metronome_gain_db)
-        self.page.set_channel_mode(typed)
         self._save_mixer_settings()
 
     def _collapse_gains_to_mono(self) -> None:

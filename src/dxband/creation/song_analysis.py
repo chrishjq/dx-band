@@ -79,10 +79,25 @@ def assemble_song_analysis(
     drums_path: Path | None = None,
     bass_path: Path | None = None,
     rhythm_stem_paths: Sequence[tuple[str, Path]] = (),
+    vocals_path: Path | None = None,
 ) -> SongAnalysis:
+    resolved_vocals_path = vocals_path
+    if resolved_vocals_path is None:
+        for candidate in (
+            *(path for name, path in rhythm_stem_paths if name == "vocals"),
+            *(
+                path.parent / "vocals.mp3"
+                for path in (drums_path, bass_path)
+                if path is not None
+            ),
+        ):
+            if candidate.is_file():
+                resolved_vocals_path = candidate
+                break
     score = read_beat_led_analysis(
         score_output, beat_output, duration_ms, source_sha256,
         solo_output=solo_output, asr_output=asr_output,
+        vocals_path=resolved_vocals_path,
     )
     if asr_output is not None:
         tokens = json.loads(asr_output.read_text(encoding="utf-8")).get("tokens", [])

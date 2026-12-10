@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +147,7 @@ class LibraryController(QObject):
                 "lyric_timing_failed",
                 "full_analyzed",
                 "full_analysis_failed",
+                "full_analysis_stage",
                 "beat_auto_analyzed",
                 "beat_auto_analysis_failed",
                 "rhythm_reanalyzed",
@@ -208,6 +210,9 @@ class LibraryController(QObject):
                 if self._edit_dialog is not None:
                     self._edit_dialog.show_full_reanalysis_error(message)
                 self.page.show_error(f"重新分析全部失败：{message}")
+            elif event == "full_analysis_stage" and isinstance(value, str):
+                if self._edit_dialog is not None:
+                    self._edit_dialog.enter_reanalysis_stage(value)
             elif event == "beat_auto_analyzed" and isinstance(value, BeatGridCalibration):
                 if self._edit_dialog is not None:
                     self._edit_dialog.apply_beat_auto_analysis(value)
@@ -471,16 +476,26 @@ class LibraryController(QObject):
     def _reanalyze_all_in_background(
         self, generation: int, package: SongPackage, reference: LyricsDocument,
     ) -> None:
+        def on_stage(message: str) -> None:
+            self._messages.put(("full_analysis_stage", (generation, message)))
+
         try:
-            result = self._analyze_package_full(package, reference)
+            result = self._analyze_package_full(package, reference, on_stage=on_stage)
             self._messages.put(("full_analyzed", (generation, result)))
         except Exception as exc:
             self._messages.put(("full_analysis_failed", (generation, str(exc))))
 
     @staticmethod
     def _analyze_package_full(
-        package: SongPackage, reference: LyricsDocument,
+        package: SongPackage,
+        reference: LyricsDocument,
+        *,
+        on_stage: Callable[[str], None] | None = None,
     ) -> SongAnalysis:
+        def emit_stage(message: str) -> None:
+            if on_stage is not None:
+                on_stage(message)
+
         stems = [resolve_package_path(package.root, package.config.audio.tracks[track].file)
                  for track in TrackKind]
         vocals = resolve_package_path(
@@ -501,6 +516,7 @@ class LibraryController(QObject):
             ffmpeg = resolve_ffmpeg()
             if ffmpeg is None:
                 raise RuntimeError("未找到 FFmpeg。请到设置页下载到本机后重试。")
+            emit_stage("正在混合音轨")
             command = [str(ffmpeg), "-nostdin", "-v", "error", "-y"]
             for stem in stems:
                 command.extend(("-i", str(stem)))
@@ -510,15 +526,20 @@ class LibraryController(QObject):
             ))
             subprocess.run(command, check=True, capture_output=True, timeout=300)
             score = SheetSage2Runner()
+            emit_stage("正在生成整曲简谱")
             score_output = score.run(mixed, root / "sheetsage2", cancellation)
+            emit_stage("正在识别纯人声音符")
             solo_output = score.run(vocals, root / "sheetsage2_vocals_only", cancellation)
+            emit_stage("正在核对节奏和小节")
             beat_output = BeatThisRunner().run(mixed, root / "beat_this", cancellation)
             asr_output = None
             if language in {"zh", "yue"}:
+                emit_stage("正在识别逐字人声时间")
                 asr_output = FunAsrRunner().run(
                     vocals, root / "fun_asr", cancellation, language=language,
                 )
             else:
+                emit_stage("正在对齐歌词时间")
                 reference = LrcCtcAligner(language=language).align_document(reference, vocals)
             rhythm_stem_paths = [
                 (
@@ -528,6 +549,7 @@ class LibraryController(QObject):
                 for kind in (TrackKind.DRUMS, TrackKind.BASS, TrackKind.PIANO, TrackKind.GUITAR)
                 if kind in package.config.audio.tracks
             ]
+            emit_stage("正在整理分析结果")
             return assemble_song_analysis(
                 score_output, solo_output, beat_output / "beat_this.json",
                 reference, package.config.duration_ms, asr_output=asr_output,

@@ -46,12 +46,28 @@ CREATION_STAGE_SPECS: tuple[StageProgressSpec, ...] = (
     StageProgressSpec("歌曲包已提交到", 1.00, 1.00, 1.0),
 )
 
+REANALYSIS_STAGE_SPECS: tuple[StageProgressSpec, ...] = (
+    StageProgressSpec("正在混合音轨", 0.00, 0.08, 5.0),
+    StageProgressSpec("正在生成整曲简谱", 0.08, 0.40, 40.0),
+    StageProgressSpec("正在识别纯人声音符", 0.40, 0.65, 30.0),
+    StageProgressSpec("正在核对节奏和小节", 0.65, 0.78, 15.0),
+    StageProgressSpec("正在识别逐字人声时间", 0.78, 0.90, 20.0),
+    StageProgressSpec("正在对齐歌词时间", 0.78, 0.90, 15.0),
+    StageProgressSpec("正在整理分析结果", 0.90, 0.99, 8.0),
+    StageProgressSpec("重新分析完成", 1.00, 1.00, 1.0),
+)
+
 
 class CreationProgressTracker:
     """Monotonic overall creation progress (0..1) and elapsed timer."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        stage_specs: tuple[StageProgressSpec, ...] = CREATION_STAGE_SPECS,
+    ) -> None:
         self._clock = clock
+        self._stage_specs = stage_specs
         self._running = False
         self._started_at: float | None = None
         self._finished_elapsed_s: float | None = None
@@ -94,7 +110,7 @@ class CreationProgressTracker:
     def enter_stage(self, message: str) -> None:
         if not self._running or "取消" in message:
             return
-        for spec in CREATION_STAGE_SPECS:
+        for spec in self._stage_specs:
             if message.startswith(spec.prefix):
                 self._stage_start = spec.start
                 self._stage_end = spec.end
