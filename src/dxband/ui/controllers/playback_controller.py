@@ -114,6 +114,8 @@ class PlaybackController(QObject):
         self._sleep_token: str | None = None
         self._current_background_resource_id = "none"
         self._playback_state = PlaybackState.EMPTY.value
+        self._section_loop_start_ms: int | None = None
+        self._section_loop_end_ms: int | None = None
         self._last_web_transport_push = 0.0
         self._rhythm_analysis_inflight: set[str] = set()
         self._web_musician_server = WebMusicianServer(language=language)
@@ -133,6 +135,7 @@ class PlaybackController(QObject):
         self.page.restart_requested.connect(self._restart)
         self.page.stop_requested.connect(self._stop)
         self.page.seek_requested.connect(self._seek)
+        self.page.section_loop_changed.connect(self._set_section_loop)
         self.page.track_mute_requested.connect(self._set_track_mute)
         self.page.track_gain_requested.connect(self._set_track_gain)
         self.page.metronome_gain_requested.connect(self._set_metronome_gain)
@@ -224,6 +227,8 @@ class PlaybackController(QObject):
         generation = self._load_generation
         self._auto_play_after_load = auto_play
         self._playback_started = False
+        self._section_loop_start_ms = None
+        self._section_loop_end_ms = None
         self._close_engine()
         self._package = None
         self._timeline = None
@@ -527,6 +532,17 @@ class PlaybackController(QObject):
                 self._playback_started = False
             self._engine.seek_ms(position_ms)
             self._position_changed(self._engine.position_ms())
+
+    def _set_section_loop(self, start_ms: object, end_ms: object) -> None:
+        self._section_loop_start_ms = start_ms if isinstance(start_ms, int) else None
+        self._section_loop_end_ms = end_ms if isinstance(end_ms, int) else None
+
+    def _section_loop_active(self) -> bool:
+        return (
+            self._section_loop_start_ms is not None
+            and self._section_loop_end_ms is not None
+            and self._section_loop_end_ms - self._section_loop_start_ms >= 500
+        )
 
     def _set_track_mute(self, track_value: str, muted: bool) -> None:
         try:
@@ -1160,6 +1176,18 @@ class PlaybackController(QObject):
         )
 
     def _position_changed(self, position_ms: int) -> None:
+        loop_start = self._section_loop_start_ms
+        loop_end = self._section_loop_end_ms
+        if (
+            self._engine is not None
+            and self._engine.state() == PlaybackState.PLAYING
+            and loop_start is not None
+            and loop_end is not None
+            and loop_end - loop_start >= 500
+            and position_ms >= loop_end
+        ):
+            self._seek(loop_start)
+            return
         self.page.set_position(position_ms)
         self.screen_manager.update_from_master(position_ms)
         now = time.monotonic()
@@ -1201,6 +1229,10 @@ class PlaybackController(QObject):
                 self._sleep_token = sleep_inhibitor.acquire("正式播放")
             self._playback_started = True
         elif state == PlaybackState.ENDED and self._playback_started:
+            if self._section_loop_active() and self._section_loop_start_ms is not None:
+                self._seek(self._section_loop_start_ms)
+                self._begin_playback()
+                return
             self._release_sleep_inhibitor()
             self._playback_started = False
             self.song_finished.emit()

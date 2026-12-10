@@ -192,12 +192,22 @@ ENGLISH: dict[str, str] = {
     "播放列表中没有上一首歌曲": "No previous song in the playlist",
     "回到歌曲开头": "Go to song start",
     "回到当前歌曲开头": "Go to the start of this song",
-    "后退五秒": "Back 5 Seconds",
-    "后退 5 秒": "Go back 5 seconds",
     "播放": "Play",
     "播放（空格键）": "Play (Space)",
-    "前进五秒": "Forward 5 Seconds",
-    "前进 5 秒": "Go forward 5 seconds",
+    "段落循环起点": "Section Loop Start",
+    "段落循环终点": "Section Loop End",
+    "在当前位置设置段落循环起点；再次点击取消": (
+        "Set section loop start at the playhead; click again to clear"
+    ),
+    "在当前位置设置段落循环终点；再次点击取消": (
+        "Set section loop end at the playhead; click again to clear"
+    ),
+    "循环起点必须早于终点，且间隔至少 0.5 秒": (
+        "Loop start must be earlier than the end by at least 0.5 seconds"
+    ),
+    "循环终点必须晚于起点，且间隔至少 0.5 秒": (
+        "Loop end must be later than the start by at least 0.5 seconds"
+    ),
     "停止播放": "Stop playback",
     "停止": "Stop",
     "下一首": "Next",
@@ -677,6 +687,9 @@ PREFIXES: tuple[tuple[str, str], ...] = (
     ("乐手屏字号已保存：", "Musician font size saved: "),
     ("保存乐手屏字号失败", "Could not save musician font size"),
     ("保存字幕字号失败", "Could not save subtitle font size"),
+    ("段落循环已启用：", "Section loop enabled: "),
+    ("已设置循环起点：", "Loop start set: "),
+    ("已设置循环终点：", "Loop end set: "),
 )
 
 PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -700,6 +713,14 @@ PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"加载失败：(.*)"), r"Load failed: \1"),
     (re.compile(r"错误：(.*)"), r"Error: \1"),
+    (
+        re.compile(r"循环起点：(.+)；再次点击取消"),
+        r"Loop start: \1; click again to clear",
+    ),
+    (
+        re.compile(r"循环终点：(.+)；再次点击取消"),
+        r"Loop end: \1; click again to clear",
+    ),
 )
 
 

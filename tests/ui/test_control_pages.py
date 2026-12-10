@@ -302,25 +302,70 @@ def test_queue_navigation_buttons_follow_neighbor_availability(qtbot: QtBot) -> 
 def test_transport_buttons_use_icons_and_accessible_names(qtbot: QtBot) -> None:
     page = PlaybackPage()
     qtbot.addWidget(page)
-    buttons = (
+    icon_buttons = (
         page.previous_song_button,
         page.restart_button,
-        page.backward_button,
         page.play_button,
-        page.forward_button,
         page.stop_button,
         page.next_song_button,
     )
+    loop_buttons = (page.loop_start_button, page.loop_end_button)
 
-    assert all(button.text() == "" for button in buttons)
-    assert all(not button.icon().isNull() for button in buttons)
-    assert all(button.accessibleName() for button in buttons)
+    assert all(button.text() == "" for button in icon_buttons)
+    assert all(not button.icon().isNull() for button in icon_buttons)
+    assert page.loop_start_button.text() == "A"
+    assert page.loop_end_button.text() == "B"
+    assert all(button.isCheckable() for button in loop_buttons)
+    assert all(button.accessibleName() for button in (*icon_buttons, *loop_buttons))
     page.set_playback_state("playing")
     playing_icon_key = page.play_button.icon().cacheKey()
     assert page.play_button.toolTip() == "暂停（空格键）"
     page.set_playback_state("paused")
     assert page.play_button.text() == ""
     assert page.play_button.icon().cacheKey() != playing_icon_key
+
+
+def test_section_loop_markers_emit_range_and_clear_on_song_change(qtbot: QtBot) -> None:
+    page = PlaybackPage()
+    qtbot.addWidget(page)
+    ranges: list[tuple[object, object]] = []
+    page.section_loop_changed.connect(lambda start, end: ranges.append((start, end)))
+    page.set_song("测试曲", "歌手", 10_000, bpm=120)
+    page.set_position(1_000)
+    page.loop_start_button.click()
+    page.set_position(4_000)
+    page.loop_end_button.click()
+
+    assert page.loop_start_button.isChecked()
+    assert page.loop_end_button.isChecked()
+    assert ranges[-1] == (1_000, 4_000)
+
+    page.loop_start_button.click()
+    assert not page.loop_start_button.isChecked()
+    assert ranges[-1] == (None, 4_000)
+
+    page.set_position(2_000)
+    page.loop_start_button.click()
+    assert ranges[-1] == (2_000, 4_000)
+
+    page.set_loading("下一首", "歌手乙")
+    assert not page.loop_start_button.isChecked()
+    assert not page.loop_end_button.isChecked()
+    assert ranges[-1] == (None, None)
+
+
+def test_section_loop_rejects_too_short_range(qtbot: QtBot) -> None:
+    page = PlaybackPage()
+    qtbot.addWidget(page)
+    page.set_song("测试曲", "歌手", 10_000, bpm=120)
+    page.set_position(1_000)
+    page.loop_start_button.click()
+    page.set_position(1_200)
+    page.loop_end_button.click()
+
+    assert page.loop_start_button.isChecked()
+    assert not page.loop_end_button.isChecked()
+    assert "0.5 秒" in page.status_label.text()
 
 
 def test_output_screen_cards_toggle_independently(qtbot: QtBot) -> None:

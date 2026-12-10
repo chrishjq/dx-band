@@ -56,6 +56,7 @@ TRACK_NAMES: dict[TrackKind, str] = {
 }
 RANDOM_BACKGROUND_ID = "__random__"
 OUTPUT_CONTROL_ROW_HEIGHT = 34
+MIN_SECTION_LOOP_MS = 500
 
 
 class PlaybackPage(QWidget):
@@ -65,6 +66,7 @@ class PlaybackPage(QWidget):
     next_song_requested = Signal()
     auto_play_next_changed = Signal(bool)
     loop_playlist_changed = Signal(bool)
+    section_loop_changed = Signal(object, object)  # start_ms | None, end_ms | None
     stop_requested = Signal()
     seek_requested = Signal(int)
     track_mute_requested = Signal(str, bool)
@@ -93,6 +95,8 @@ class PlaybackPage(QWidget):
         super().__init__()
         self._duration_ms = 0
         self._original_bpm = 0
+        self._loop_start_ms: int | None = None
+        self._loop_end_ms: int | None = None
         self._metronome_mode: MetronomeMode = "off"
         if playlist_panel is None:
             layout = create_page_layout(self)
@@ -205,19 +209,19 @@ class PlaybackPage(QWidget):
         set_button_icon(self.restart_button, "restart.svg", QSize(18, 18))
         self.restart_button.setAccessibleName("回到歌曲开头")
         self.restart_button.setToolTip("回到当前歌曲开头")
-        self.backward_button = QPushButton(transport_panel)
-        set_button_icon(self.backward_button, "rewind.svg", QSize(18, 18))
-        self.backward_button.setAccessibleName("后退五秒")
-        self.backward_button.setToolTip("后退 5 秒")
+        self.loop_start_button = QPushButton("A", transport_panel)
+        self.loop_start_button.setCheckable(True)
+        self.loop_start_button.setAccessibleName("段落循环起点")
+        self.loop_start_button.setToolTip("在当前位置设置段落循环起点；再次点击取消")
         self.play_button = QPushButton(transport_panel)
         set_button_icon(self.play_button, "play.svg", QSize(18, 18))
         self.play_button.setProperty("role", "play")
         self.play_button.setAccessibleName("播放")
         self.play_button.setToolTip("播放（空格键）")
-        self.forward_button = QPushButton(transport_panel)
-        set_button_icon(self.forward_button, "forward.svg", QSize(18, 18))
-        self.forward_button.setAccessibleName("前进五秒")
-        self.forward_button.setToolTip("前进 5 秒")
+        self.loop_end_button = QPushButton("B", transport_panel)
+        self.loop_end_button.setCheckable(True)
+        self.loop_end_button.setAccessibleName("段落循环终点")
+        self.loop_end_button.setToolTip("在当前位置设置段落循环终点；再次点击取消")
         self.stop_button = QPushButton(transport_panel)
         set_button_icon(self.stop_button, "stop.svg", QSize(18, 18))
         self.stop_button.setAccessibleName("停止播放")
@@ -229,8 +233,8 @@ class PlaybackPage(QWidget):
         for button in (
             self.previous_song_button,
             self.restart_button,
-            self.backward_button,
-            self.forward_button,
+            self.loop_start_button,
+            self.loop_end_button,
             self.stop_button,
             self.next_song_button,
         ):
@@ -238,9 +242,9 @@ class PlaybackPage(QWidget):
         for button in (
             self.previous_song_button,
             self.restart_button,
-            self.backward_button,
+            self.loop_start_button,
             self.play_button,
-            self.forward_button,
+            self.loop_end_button,
             self.stop_button,
             self.next_song_button,
         ):
@@ -593,9 +597,9 @@ class PlaybackPage(QWidget):
 
         self.previous_song_button.clicked.connect(self.previous_song_requested)
         self.restart_button.clicked.connect(self.restart_requested)
-        self.backward_button.clicked.connect(lambda: self._seek_relative(-5_000))
+        self.loop_start_button.toggled.connect(self._loop_start_toggled)
         self.play_button.clicked.connect(self.play_pause_requested)
-        self.forward_button.clicked.connect(lambda: self._seek_relative(5_000))
+        self.loop_end_button.toggled.connect(self._loop_end_toggled)
         self.stop_button.clicked.connect(self.stop_requested)
         self.next_song_button.clicked.connect(self.next_song_requested)
         self.auto_play_next_check.toggled.connect(self.auto_play_next_changed)
@@ -698,9 +702,9 @@ class PlaybackPage(QWidget):
     def set_controls_enabled(self, enabled: bool) -> None:
         for widget in (
             self.restart_button,
-            self.backward_button,
+            self.loop_start_button,
             self.play_button,
-            self.forward_button,
+            self.loop_end_button,
             self.stop_button,
             self.position_slider,
         ):
@@ -879,6 +883,7 @@ class PlaybackPage(QWidget):
         self.status_label.setText(
             "正在后台完整校验歌曲包……" if validating else "正在后台解码音轨……"
         )
+        self.clear_section_loop()
         self.set_controls_enabled(False)
         self.previous_song_button.setEnabled(False)
         self.next_song_button.setEnabled(False)
@@ -891,6 +896,7 @@ class PlaybackPage(QWidget):
         self.music_info_label.clear()
         self.music_info_label.hide()
         self.state_label.setText("未加载歌曲")
+        self.clear_section_loop()
         self.set_controls_enabled(False)
         self.set_previous_song(None)
         self.set_next_song(None)
@@ -1155,8 +1161,82 @@ class PlaybackPage(QWidget):
     def _singer_output_changed(self, enabled: bool) -> None:
         self.singer_output_toggled.emit(enabled)
 
-    def _seek_relative(self, delta_ms: int) -> None:
-        self.seek_requested.emit(self.position_slider.value() + delta_ms)
+    def clear_section_loop(self) -> None:
+        """清除段落循环起止标记（换歌时调用）。"""
+        changed = self._loop_start_ms is not None or self._loop_end_ms is not None
+        self._loop_start_ms = None
+        self._loop_end_ms = None
+        self.loop_start_button.blockSignals(True)
+        self.loop_end_button.blockSignals(True)
+        self.loop_start_button.setChecked(False)
+        self.loop_end_button.setChecked(False)
+        self.loop_start_button.blockSignals(False)
+        self.loop_end_button.blockSignals(False)
+        self._refresh_loop_tooltips()
+        if changed:
+            self.section_loop_changed.emit(None, None)
+
+    def _loop_start_toggled(self, checked: bool) -> None:
+        if not checked:
+            self._loop_start_ms = None
+            self._refresh_loop_tooltips()
+            self.section_loop_changed.emit(None, self._loop_end_ms)
+            return
+        start_ms = self.position_slider.value()
+        if self._loop_end_ms is not None and self._loop_end_ms - start_ms < MIN_SECTION_LOOP_MS:
+            self.loop_start_button.blockSignals(True)
+            self.loop_start_button.setChecked(False)
+            self.loop_start_button.blockSignals(False)
+            self.show_status("循环起点必须早于终点，且间隔至少 0.5 秒")
+            return
+        self._loop_start_ms = start_ms
+        self._refresh_loop_tooltips()
+        self.section_loop_changed.emit(self._loop_start_ms, self._loop_end_ms)
+        if self._loop_end_ms is not None:
+            self.show_status(
+                f"段落循环已启用："
+                f"{format_time_ms(self._loop_start_ms)} – {format_time_ms(self._loop_end_ms)}"
+            )
+        else:
+            self.show_status(f"已设置循环起点：{format_time_ms(start_ms)}")
+
+    def _loop_end_toggled(self, checked: bool) -> None:
+        if not checked:
+            self._loop_end_ms = None
+            self._refresh_loop_tooltips()
+            self.section_loop_changed.emit(self._loop_start_ms, None)
+            return
+        end_ms = self.position_slider.value()
+        if self._loop_start_ms is not None and end_ms - self._loop_start_ms < MIN_SECTION_LOOP_MS:
+            self.loop_end_button.blockSignals(True)
+            self.loop_end_button.setChecked(False)
+            self.loop_end_button.blockSignals(False)
+            self.show_status("循环终点必须晚于起点，且间隔至少 0.5 秒")
+            return
+        self._loop_end_ms = end_ms
+        self._refresh_loop_tooltips()
+        self.section_loop_changed.emit(self._loop_start_ms, self._loop_end_ms)
+        if self._loop_start_ms is not None:
+            self.show_status(
+                f"段落循环已启用："
+                f"{format_time_ms(self._loop_start_ms)} – {format_time_ms(self._loop_end_ms)}"
+            )
+        else:
+            self.show_status(f"已设置循环终点：{format_time_ms(end_ms)}")
+
+    def _refresh_loop_tooltips(self) -> None:
+        if self._loop_start_ms is None:
+            self.loop_start_button.setToolTip("在当前位置设置段落循环起点；再次点击取消")
+        else:
+            self.loop_start_button.setToolTip(
+                f"循环起点：{format_time_ms(self._loop_start_ms)}；再次点击取消"
+            )
+        if self._loop_end_ms is None:
+            self.loop_end_button.setToolTip("在当前位置设置段落循环终点；再次点击取消")
+        else:
+            self.loop_end_button.setToolTip(
+                f"循环终点：{format_time_ms(self._loop_end_ms)}；再次点击取消"
+            )
 
     def _volume_changed(self, value: int) -> None:
         self.volume_value_label.setText(f"{value}%")

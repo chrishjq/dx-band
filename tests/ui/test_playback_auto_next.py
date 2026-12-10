@@ -106,3 +106,53 @@ def test_loading_next_song_only_plays_when_requested(
     controller._finish_load(package, pcm)
     assert played == [True]
     controller.close()
+
+
+def test_section_loop_seeks_back_to_start_while_playing(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    class _LoopEngine:
+        def __init__(self) -> None:
+            self._state = PlaybackState.PLAYING
+            self._position = 0
+            self.seek_history: list[int] = []
+
+        def state(self) -> PlaybackState:
+            return self._state
+
+        def position_ms(self) -> int:
+            return self._position
+
+        def seek_ms(self, position_ms: int) -> None:
+            self._position = position_ms
+            self.seek_history.append(position_ms)
+
+        def guide_countdown(self) -> tuple[int, int]:
+            return (0, 0)
+
+        def set_guide_beats(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    page = PlaybackPage()
+    qtbot.addWidget(page)
+    page.set_song("测试曲", "歌手", 10_000, bpm=120)
+    settings = QSettings(str(tmp_path / "section-loop.ini"), QSettings.Format.IniFormat)
+    controller = PlaybackController(page, SettingsService(settings))
+    engine = _LoopEngine()
+    controller._engine = engine  # type: ignore[assignment]
+    controller._playback_state = PlaybackState.PLAYING.value
+    controller._set_section_loop(1_000, 4_000)
+
+    controller._position_changed(3_999)
+    assert engine.seek_history == []
+    assert page.position_slider.value() == 3_999
+
+    controller._position_changed(4_000)
+    assert engine.seek_history == [1_000]
+    assert page.position_slider.value() == 1_000
+    controller._engine = None
+    controller.close()

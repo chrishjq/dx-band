@@ -588,6 +588,12 @@ QPushButton[role="transport"] {
     min-width: 42px;
 }
 
+QPushButton[role="transport"]:checked {
+    color: #d7ecff;
+    background-color: #1c2f45;
+    border-color: #4d7fb0;
+}
+
 QPushButton[role="tableAction"] {
     color: #dbe2ec;
     background-color: #202630;
